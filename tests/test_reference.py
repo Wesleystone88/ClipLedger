@@ -1061,7 +1061,7 @@ def _hop(source_id, tier, kind="subagent", inherited=None, prior=None):
     return body
 
 
-def _chain(depth, tier="clip-shareable"):
+def _handoff_chain(depth, tier="clip-shareable"):
     hop = None
     for index in range(depth, 0, -1):
         hop = _hop(f"agent-{index}", tier, inherited=False, prior=hop)
@@ -1234,11 +1234,11 @@ def test_malformed_handoff_fails_closed():
 
 
 def test_handoff_depth_cap_and_cycles_fail_closed():
-    within = taint_check.evaluate(_candidate(handoff=[_chain(8)]))
+    within = taint_check.evaluate(_candidate(handoff=[_handoff_chain(8)]))
     assert within["passed"] is True
     assert within["taint_check"]["effective_tier"] == "clip-shareable"
     assert within["taint_check"]["refs_examined"] == 9
-    over = taint_check.evaluate(_candidate(handoff=[_chain(9)]))
+    over = taint_check.evaluate(_candidate(handoff=[_handoff_chain(9)]))
     assert over["passed"] is False
     assert over["blocked_by_invariant"] == "default-private"
     cycle = _hop("subagent-b", "clip-shareable", inherited=False)
