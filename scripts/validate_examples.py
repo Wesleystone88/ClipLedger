@@ -7,6 +7,9 @@ Draft202012Validator.check_schema. Each example document is then validated
 with the format checker, which enforces date-time.
 
 JSON files are one document. JSON Lines files are one document per line.
+A raw agent trace (``trace_kind`` of ``agent-trace``, and no ``clip_id``,
+``policy_id``, or ``entry_id``) is an input for ``reference/clip_builder.py``,
+not a protocol document. It is shape-checked and is not matched to a schema.
 Matching uses a field the schema requires, and ledger entries are tested
 first because those lines also carry clip_id:
 
@@ -86,6 +89,14 @@ def validate_tree(root):
         for label, doc in _documents(root, path, problems):
             if not isinstance(doc, dict):
                 problems.append(f"{label}: expected a JSON object")
+                continue
+            if _is_raw_trace(doc):
+                raw_problems = _raw_trace_problems(label, doc)
+                if raw_problems:
+                    problems.extend(raw_problems)
+                    continue
+                counts["raw-trace"] = counts.get("raw-trace", 0) + 1
+                details.append(f"{label} -> raw agent trace (reference/clip_builder.py input)")
                 continue
             name = _schema_name(doc)
             if name is None:
@@ -177,6 +188,37 @@ def _documents(root, path, problems):
             return []
     problems.append(f"{rel}: example files must be .json or .jsonl")
     return []
+
+
+def _is_raw_trace(doc):
+    return (
+        isinstance(doc, dict)
+        and doc.get("trace_kind") == "agent-trace"
+        and "clip_id" not in doc
+        and "policy_id" not in doc
+        and "entry_id" not in doc
+    )
+
+
+def _raw_trace_problems(label, doc):
+    """Light shape check so a checked-in builder input cannot rot."""
+    problems = []
+    run = doc.get("run")
+    if not isinstance(run, dict) or run.get("kind") not in (
+        "interactive", "routine_wake", "background_run",
+    ):
+        problems.append(f"{label}: raw trace run.kind is missing or unknown")
+    if not isinstance(doc.get("turns"), list):
+        problems.append(f"{label}: raw trace turns must be a list")
+    if "tool_steps" in doc and not isinstance(doc["tool_steps"], list):
+        problems.append(f"{label}: raw trace tool_steps must be a list")
+    flag = doc.get("flag")
+    triggers = ("user_disengagement_flag", "user_manual_selection", "user_bug_report")
+    if not isinstance(flag, dict) or flag.get("trigger") not in triggers:
+        problems.append(f"{label}: raw trace flag.trigger must be an explicit user action")
+    if not isinstance(doc.get("captured_at"), str) or not doc["captured_at"]:
+        problems.append(f"{label}: raw trace captured_at must be an RFC 3339 timestamp")
+    return problems
 
 
 def _schema_name(doc):

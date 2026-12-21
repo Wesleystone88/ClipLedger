@@ -34,6 +34,20 @@ python3 reference/redactor.py candidate.json
 
 The candidate carries a `scope-policy` object, the clip `window`, and the referenced subjects. When the gate passes, `taint_check.py` prints the envelope's `taint_check` object. `redactor.py` prints the full envelope.
 
+`reference/clip_builder.py` runs that gate and the redactor on a raw agent trace. It bounds the window (at most 6 turns and 24 tool steps; a routine or background run may have zero turns), writes a schema-valid clip and a pre-upload receipt, and can append the receipt to a hash-chained ledger:
+
+```bash
+python3 reference/clip_builder.py \
+  --trace examples/raw-trace.json \
+  --policy examples/scope-policy.json \
+  --out-clip /tmp/clip.json \
+  --out-receipt /tmp/receipt.json \
+  --append-ledger /tmp/ledger.jsonl \
+  --approve
+```
+
+`--approve` records that those exact bytes were accepted. `--append-ledger` continues `prev_entry_sha256` from the ledger's last line and implies `--approve` for an export. A private reference is redacted when the policy says `redact-then-reevaluate`, refused when it says `block-payload`, or downgraded with `--on-taint mechanics-only`. `--strict-window` aborts instead of trimming an over-limit trace.
+
 ## The problem
 
 Most AI products give you one switch: share *every* conversation for training, or share nothing. That fails when the useful report is a tool failure or context drift, and the cost of sending it would be unpublished work, someone else's Slack thread, or a logged-in browser tab.
@@ -96,8 +110,10 @@ clipledger/
 │   ├── mechanics-only.json   # Redacted mechanics-only bug-report clip
 │   ├── attributed-clip.json  # Signed attributed-open clip (github:Wesleystone88)
 │   ├── drift-clip.json       # clip-shareable clip of a multi-turn context-drift failure
-│   └── ledger.jsonl          # Hash-chained local ledger: one export, one blocked, one revocation
+│   ├── ledger.jsonl          # Hash-chained local ledger: one export, one blocked, one revocation
+│   └── raw-trace.json        # Raw agent trace input for clip_builder.py
 ├── reference/
+│   ├── clip_builder.py       # Raw trace → taint, redact, clip, receipt, ledger append
 │   ├── clip_demo.py          # One-command loop: flag, taint, redact, receipt, ledger, verify
 │   ├── verify_ledger.py      # Verifies ledger schema, hash chain, and exported-bytes hashes
 │   ├── taint_check.py        # Boundary taint gate: default-private, strictest-wins, window caps
@@ -105,10 +121,11 @@ clipledger/
 ├── scripts/
 │   └── validate_examples.py  # Validates every example against Draft 2020-12
 └── tests/
+    ├── test_clip_builder.py  # Builder: window caps, taint, redaction, ledger append
     └── test_reference.py     # Schema, ledger, taint-gate, redactor, and demo tests
 ```
 
-`examples/scope-policy.json` is a private workspace. Slack, the open browser tab, and a routine stay private. One thread is raised to `clip-shareable` by an explicit user override. `reference/taint_check.py` evaluates a candidate window against a policy like that one. Untagged subjects stay private, a private reference blocks payload upload, tiers are never raised silently, interactive windows are 1–6 turns, routine and background windows may be 0 turns, and tool traces cap at 24 steps. `reference/redactor.py` splits mechanics from payload on the client and emits a schema-valid envelope. Mechanics-only exports keep the context-pressure counts and replace the payload with `[REDACTED_AT_BOUNDARY]`. Shareable exports hash the canonical payload and leave typed stubs where connector or browser content was removed.
+`examples/scope-policy.json` is a private workspace. Slack, the open browser tab, and a routine stay private. One thread is raised to `clip-shareable` by an explicit user override. `reference/taint_check.py` evaluates a candidate window against a policy like that one. Untagged subjects stay private, a private reference blocks payload upload, tiers are never raised silently, interactive windows are 1–6 turns, routine and background windows may be 0 turns, and tool traces cap at 24 steps. `reference/redactor.py` splits mechanics from payload on the client and emits a schema-valid envelope. Mechanics-only exports keep the context-pressure counts and replace the payload with `[REDACTED_AT_BOUNDARY]`. Shareable exports hash the canonical payload and leave typed stubs where connector or browser content was removed. `reference/clip_builder.py` applies both tools to a raw trace such as `examples/raw-trace.json` and, when asked, appends the receipt to a local ledger.
 
 ## Open questions for v0.2
 
