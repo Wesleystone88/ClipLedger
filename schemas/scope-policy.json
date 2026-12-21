@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Wesleystone88/ClipLedger/raw/main/schemas/scope-policy.json",
+  "title": "ClipLedger Scope Policy",
+  "description": "Sharing tier policy for a ClipLedger subject (workspace, bot, repo, directory, file, thread, memory, or tool output). Policies are resolved client-side before any clip is packaged. See SPEC.md sections 3 and 7.",
+  "type": "object",
+  "required": [
+    "spec",
+    "policy_id",
+    "subject",
+    "tier",
+    "default_tier",
+    "taint_policy",
+    "inherit"
+  ],
+  "properties": {
+    "spec": {
+      "const": "clipledger/0.1"
+    },
+    "policy_id": {
+      "type": "string",
+      "pattern": "^sp_[A-Za-z0-9_-]{4,64}$",
+      "description": "Unique identifier for this policy record."
+    },
+    "subject": {
+      "$ref": "#/$defs/subject"
+    },
+    "tier": {
+      "$ref": "#/$defs/tier",
+      "description": "Effective sharing tier declared for this subject. Untagged or unknown subjects MUST be treated as private."
+    },
+    "default_tier": {
+      "const": "private",
+      "description": "The tier applied to any subject without an explicit declaration. Normatively fixed to 'private' (Invariant 1)."
+    },
+    "taint_policy": {
+      "type": "object",
+      "description": "How tiers combine when a clip window references several subjects.",
+      "required": [
+        "combine",
+        "private_ref_action",
+        "unresolved_ref_tier"
+      ],
+      "properties": {
+        "combine": {
+          "const": "strictest-wins",
+          "description": "The most restrictive tier among all referenced subjects becomes the effective tier of the clip."
+        },
+        "private_ref_action": {
+          "enum": [
+            "block-payload",
+            "redact-then-reevaluate"
+          ],
+          "description": "block-payload: any private reference blocks payload upload. redact-then-reevaluate: the private reference may be removed client-side, after which taint is recomputed; if no private reference remains, payload upload may proceed at the resulting tier."
+        },
+        "unresolved_ref_tier": {
+          "const": "private",
+          "description": "A reference whose tier cannot be resolved is treated as private (fail closed)."
+        },
+        "tier_order": {
+          "description": "Optional explicit ordering, most restrictive first. If present it MUST equal the normative order.",
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "private"
+            },
+            {
+              "const": "mechanics-only"
+            },
+            {
+              "const": "clip-shareable"
+            },
+            {
+              "const": "attributed-open"
+            }
+          ],
+          "minItems": 4,
+          "maxItems": 4,
+          "items": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "inherit": {
+      "type": "boolean",
+      "description": "If true, subjects contained by this subject (e.g. files in a workspace, turns in a thread) take this tier unless they declare their own. Inheritance never loosens a tier: a contained subject may be stricter than its container, never looser by inheritance alone."
+    },
+    "overrides": {
+      "type": "array",
+      "description": "Per-subject tier declarations that take precedence over inheritance for the matched subject.",
+      "items": {
+        "type": "object",
+        "required": [
+          "subject",
+          "tier",
+          "set_by",
+          "set_at"
+        ],
+        "properties": {
+          "subject": {
+            "$ref": "#/$defs/subject"
+          },
+          "tier": {
+            "$ref": "#/$defs/tier"
+          },
+          "set_by": {
+            "const": "user",
+            "description": "Tier changes MUST originate from an explicit user action. Updates, migrations, and re-auth flows MUST NOT set tiers (Invariant 2)."
+          },
+          "set_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "previous_tier": {
+            "$ref": "#/$defs/tier"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "tier": {
+      "type": "string",
+      "enum": [
+        "private",
+        "mechanics-only",
+        "clip-shareable",
+        "attributed-open"
+      ],
+      "description": "Ordered from most restrictive (private) to least restrictive (attributed-open)."
+    },
+    "subject": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "workspace",
+            "bot",
+            "repo",
+            "directory",
+            "file",
+            "thread",
+            "turn",
+            "memory",
+            "tool-output",
+            "prompt-file"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Stable local identifier, e.g. a path, thread id, or memory key. Never leaves the client unless it is itself part of an approved payload."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Optional content hash pinning the subject version the tier was declared for."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

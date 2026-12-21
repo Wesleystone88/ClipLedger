@@ -1,0 +1,50 @@
+{
+  "spec": "clipledger/0.1",
+  "clip_id": "cl_20261221_0921_7f3a",
+  "captured_at": "2026-12-21T14:21:00Z",
+  "scope_tier": "mechanics-only",
+  "taint_check": {
+    "status": "passed",
+    "refs_examined": 5,
+    "private_refs_seen": 1,
+    "private_refs_redacted": 1,
+    "private_refs_in_payload": 0,
+    "unresolved_refs": 0,
+    "effective_tier": "mechanics-only"
+  },
+  "window": {
+    "turns_included": 4,
+    "turn_ids": [
+      "t_118",
+      "t_119",
+      "t_120",
+      "t_121"
+    ],
+    "includes_tool_trace": true,
+    "trigger": "user_disengagement_flag",
+    "failure_tag": "context_drift",
+    "out_of_window_dropped": 37
+  },
+  "mechanics": {
+    "dropped_constraints": [
+      "constraint_2",
+      "constraint_4"
+    ],
+    "tool_sequence": [
+      {
+        "step": 1,
+        "kind": "file_read",
+        "status": "ok"
+      },
+      {
+        "step": 2,
+        "kind": "edit",
+        "status": "reverted_by_user"
+      }
+    ],
+    "retry_count": 3
+  },
+  "payload": "[REDACTED_AT_BOUNDARY]",
+  "payload_sha256": null,
+  "provenance": null
+}
