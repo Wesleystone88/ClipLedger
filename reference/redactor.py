@@ -17,7 +17,11 @@ schemas/clip-envelope.json:
     ``[REDACTED_BROWSER_STATE]``.
 
 The redactor runs the taint gate on what remains and refuses to emit an
-envelope when that gate does not pass. It does not contact the network.
+envelope when that gate does not pass. A candidate ``handoff`` (or
+``delegated_from`` when ``handoff`` is omitted) is part of that gate and
+is copied onto the envelope: delegation provenance stays on a
+mechanics-only export, separate from authorship ``provenance``. It does
+not contact the network.
 
 Candidate JSON includes the envelope fields (``clip_id``, ``captured_at``,
 ``scope_tier``, ``window``, ``mechanics``, optional ``provenance``), the
@@ -146,7 +150,7 @@ def _shareable(candidate, scope, turns):
 
 
 def _gate_input(candidate, export_tier, redacted_ids):
-    return {
+    gate = {
         "policy": candidate.get("policy"),
         "window": candidate.get("window"),
         "references": candidate.get("references") or [],
@@ -154,6 +158,11 @@ def _gate_input(candidate, export_tier, redacted_ids):
         "export_tier": export_tier,
         "tier_changes": candidate.get("tier_changes") or [],
     }
+    if "handoff" in candidate:
+        gate["handoff"] = candidate.get("handoff")
+    elif "delegated_from" in candidate:
+        gate["delegated_from"] = candidate.get("delegated_from")
+    return gate
 
 
 def _requested_redactions(candidate):
@@ -360,6 +369,39 @@ def _provenance(scope, provenance):
     return copied
 
 
+def _envelope_handoff(candidate):
+    """Copy delegation provenance. Reference hops are lifted when the clip omits ``handoff``."""
+    if "handoff" in candidate:
+        raw = candidate.get("handoff")
+    elif "delegated_from" in candidate:
+        raw = candidate.get("delegated_from")
+    else:
+        raw = _reference_handoffs(candidate)
+    if isinstance(raw, dict):
+        raw = [raw]
+    if isinstance(raw, list) and raw:
+        return raw
+    return None
+
+
+def _reference_handoffs(candidate):
+    lifted = []
+    for ref in candidate.get("references") or []:
+        if not isinstance(ref, dict):
+            continue
+        if "handoff" in ref:
+            blob = ref.get("handoff")
+        elif "delegated_from" in ref:
+            blob = ref.get("delegated_from")
+        else:
+            continue
+        if isinstance(blob, list):
+            lifted.extend(blob)
+        elif blob is not None:
+            lifted.append(blob)
+    return lifted or None
+
+
 def _mechanics(candidate):
     """Copy structural mechanics, including context-pressure counts, and nothing else."""
     raw = candidate.get("mechanics")
@@ -382,6 +424,9 @@ def _envelope(candidate, taint, payload, digest, provenance):
         "payload_sha256": digest,
         "provenance": provenance,
     }
+    handoff = _envelope_handoff(candidate)
+    if handoff is not None:
+        envelope["handoff"] = handoff
     errors = sorted(_ENVELOPE_VALIDATOR.iter_errors(envelope), key=lambda err: list(err.path))
     if errors:
         detail = "; ".join(err.message for err in errors[:3])

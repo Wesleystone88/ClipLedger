@@ -1,0 +1,73 @@
+{
+  "spec": "clipledger/0.1",
+  "clip_id": "cl_handoff_clean01",
+  "captured_at": "2026-12-21T18:20:00Z",
+  "scope_tier": "clip-shareable",
+  "taint_check": {
+    "status": "passed",
+    "refs_examined": 3,
+    "private_refs_seen": 0,
+    "private_refs_redacted": 0,
+    "private_refs_in_payload": 0,
+    "unresolved_refs": 0,
+    "effective_tier": "clip-shareable"
+  },
+  "window": {
+    "turns_included": 2,
+    "turn_ids": [
+      "t_1",
+      "t_2"
+    ],
+    "includes_tool_trace": false,
+    "trigger": "user_bug_report",
+    "failure_tag": "tool_error",
+    "out_of_window_dropped": 0
+  },
+  "mechanics": {
+    "dropped_constraints": [
+      "constraint_1"
+    ],
+    "tool_sequence": [
+      {
+        "step": 1,
+        "kind": "delegate",
+        "status": "ok"
+      }
+    ],
+    "retry_count": 1,
+    "model_id": "example-model",
+    "client_version": "0.1.0"
+  },
+  "payload": {
+    "summary": "Parent bot quoted a clip-shareable subagent and a clip-shareable teammate.",
+    "turns": [
+      {
+        "index": 1,
+        "role": "user",
+        "content": "Ask the subagent why the retry counter reset."
+      },
+      {
+        "index": 2,
+        "role": "assistant",
+        "content": "Subagent B reported a retry reset after step 2. Teammate C confirmed the counter is local."
+      }
+    ],
+    "redacted_spans": 0
+  },
+  "payload_sha256": "1e9b427cc93dc42acf24f62d30bb81459ac6f0059a02484ff65defe742957e75",
+  "provenance": null,
+  "handoff": [
+    {
+      "source_id": "subagent-b",
+      "source_scope_tier": "clip-shareable",
+      "kind": "subagent",
+      "taint_inherited": false,
+      "delegated_from": {
+        "source_id": "teammate-c",
+        "source_scope_tier": "clip-shareable",
+        "kind": "teammate",
+        "taint_inherited": false
+      }
+    }
+  ]
+}

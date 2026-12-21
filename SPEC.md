@@ -20,7 +20,7 @@
 
 The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** are to be interpreted as described in RFC 2119 and RFC 8174 when, and only when, they appear in capitals.
 
-- **Subject**: anything that can carry a sharing tier: a workspace, bot, repo, directory, file, thread, turn, memory, tool output, connector output, browser state, routine, or prompt file.
+- **Subject**: anything that can carry a sharing tier: a workspace, bot, repo, directory, file, thread, turn, memory, tool output, connector output, browser state, routine, prompt file, or output handed off from a subagent or teammate bot.
 - **Clip**: a bounded record of one flagged incident (a "disengagement"), made of a window of turns and an optional bounded tool trace. A routine wake or background run may contain tool steps and zero chat turns.
 - **Envelope**: the JSON object defined by [`schemas/clip-envelope.json`](schemas/clip-envelope.json). It is what the user previews and what is transmitted.
 - **Payload**: the user content inside a clip (prompts, responses, file contents, quoted material).
@@ -60,6 +60,7 @@ Outside the boundary are: the model provider, any training or feedback ingestion
 | --- | --- |
 | Accidental over-sharing through a global toggle | Default-private tiers; per-clip, per-incident consent |
 | Private material pulled into a shareable clip through references (files read by tools, memories, earlier turns, connector output, browser state) | Strictest-wins taint propagation (Invariant 3) |
+| A parent clip quotes a subagent or teammate bot that saw a stricter tier, including through another bot in between | Handoff taint crosses the bot boundary; the strictest tier in the chain wins (§4.7) |
 | Connector or browser content that is someone else's private data, not only the user's | `connector-output` and `browser-state` default to `private` and do not inherit a looser tier (§4.6) |
 | Background history, or an unbounded tool trace from a routine or background run, riding along with a clip | Bounded window: at most 6 chat turns, and at most 24 tool steps (Invariant 6) |
 | Context-drift bugs that can only be reported by pasting the transcript | Zero-payload mechanics telemetry: turn count, compactions, approximate tokens, constraint age (§6.2) |
@@ -112,7 +113,7 @@ Inheritance MUST NOT raise a `connector-output` or `browser-state` subject. Thos
 
 ### 4.4 References and taint propagation
 
-A clip window **references** a subject if the subject is quoted, attached, read or written by a tool call in the window, injected from memory, included as system or project instructions, pulled from a connector or the browser, produced by a routine, or otherwise present in the content the clip would export.
+A clip window **references** a subject if the subject is quoted, attached, read or written by a tool call in the window, injected from memory, included as system or project instructions, pulled from a connector or the browser, produced by a routine, incorporated from a subagent or teammate bot (§4.7), or otherwise present in the content the clip would export.
 
 The **effective tier** of a clip is the **strictest** tier among all referenced subjects and the thread itself ("strictest-wins").
 
@@ -122,6 +123,7 @@ Rules:
 2. A tainted payload MAY become uploadable only if every private reference is **redacted out** on the client, and the taint check is then **recomputed** over what remains. If no private reference remains, the effective tier is recomputed from the remaining references.
 3. If the user does not redact, the clip MAY still be exported as `mechanics-only`, provided the mechanics contain no payload content (§6.2).
 4. Unresolved references count as `private`.
+5. Output incorporated from another bot is part of this reference set. Its tier is the strictest tier in the handoff chain (§4.7), not the parent bot's tier alone.
 
 The envelope records the outcome in `taint_check`. An uploaded envelope MUST have `taint_check.status = "passed"` and `taint_check.private_refs_in_payload = 0`.
 
@@ -156,6 +158,36 @@ The stub lets a failure report show which integration failed, with no third-part
 `routine` is an ordinary subject. An untagged routine is `private`. A routine the user has explicitly raised follows that tier. A routine waking is not consent to export. Packaging a clip of that wake is still an explicit user action (§5.1).
 
 See [`examples/scope-policy.json`](examples/scope-policy.json) for a workspace that stays private, keeps connector and browser subjects private, and records one user override that raises a single thread.
+
+### 4.7 Multi-bot and subagent handoff
+
+A parent bot may delegate work to a background subagent or to a teammate bot, then incorporate or quote that output in a turn or a clip. The delegation crosses a bot boundary. It does not cross the user's trust boundary (§3.1), and it does not reset scope. The parent window references that output, and strictest-wins (§4.4) applies to the whole chain.
+
+The optional `handoff` array on the envelope records each incorporated delegation. It is omitted when the clip quotes no other bot. Each element is one hop:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `source_id` | yes | Stable id of the source agent or subagent. A controlled identifier matching `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`. Never payload text. |
+| `source_scope_tier` | yes | That hop's own scope tier: `private`, `mechanics-only`, `clip-shareable`, or `attributed-open`. |
+| `kind` | yes | `subagent` for a background agent the parent delegated to, or `teammate` for another bot. |
+| `taint_inherited` | yes | True when this hop's tier, or a tier nested in `delegated_from`, is stricter than the recipient was before the handoff. |
+| `delegated_from` | no | The prior hop, or an array of prior hops, when this source itself incorporated another agent's output. |
+
+`delegated_from` nests. Bot A incorporating subagent B, which incorporated subagent C, is one element for B whose `delegated_from` is C. On the gate input, `delegated_from` is also accepted as an alias of the whole `handoff` record when `handoff` is omitted. The envelope field is `handoff`. See [`examples/handoff-clip.json`](examples/handoff-clip.json) and [`examples/handoff-clean.json`](examples/handoff-clean.json).
+
+Rules:
+
+1. A turn or clip that incorporates or quotes another bot's output MUST record a handoff for that output. The record sits on the envelope. The gate reads the candidate's `handoff` (or `delegated_from` when `handoff` is omitted) and the same object on a reference.
+2. The effective tier of a handoff is the strictest `source_scope_tier` among that hop and every nested `delegated_from` hop. An intermediate bot MUST NOT drop a stricter tier it received. If C is `private`, B cannot hand A a `clip-shareable` result that forgets C. The same rule applies when the stricter tier is `mechanics-only`.
+3. The clip's effective tier is the strictest of the parent tier, the ordinary references, and every handoff tier. A `private` hop taints a `clip-shareable` parent down to `private`. A `mechanics-only` hop taints a `clip-shareable` parent down to `mechanics-only`. A hop at the same tier, or a looser tier, does not tighten the parent and does not raise it. That is a clean handoff.
+4. `taint_inherited` records that outcome. The gate MUST compute the effective tier from the `source_scope_tier` values in the chain. `taint_inherited: false` MUST NOT be treated as permission to ignore a stricter source tier.
+5. A hop with a missing or unknown `kind`, `source_id`, `source_scope_tier`, or `taint_inherited`, a repeated `source_id` on the path (a cycle), or a chain deeper than 8 hops is unresolved. Unresolved hops are `private` (fail closed).
+6. A private hop MAY be redacted on the client like any other private reference. The redaction id is `source_id` or `bot:<source_id>`. The taint check is then recomputed (§4.4). A `mechanics-only` export remains allowed when the payload is the boundary marker (§6.3). The `handoff` array stays on that export: it is delegation provenance, not payload, and it is not the authorship block in §7.3. `provenance` stays null for `mechanics-only`.
+7. Handoff fields MUST NOT contain payload text, file contents, file paths, or quoted subagent output.
+
+A clean handoff still counts as a reference the gate examined. It does not add a private reference.
+
+Shared prompt files that several tools read, with no recorded handoff, remain an open question (§9).
 
 ## 5. Bounded Clip Capture
 
@@ -235,9 +267,9 @@ Entry types:
 | --- | --- |
 | `export` | An approved envelope left the client. Records `clip_id`, `recorded_at`, `destination`, `scope_tier`, `envelope_sha256`, `payload_sha256`, and the exact `exported_bytes`. |
 | `blocked` | Packaging or upload was refused by an invariant. Records `blocked_by_invariant`. Nothing left the client. |
-| `revocation` | The user recorded a revocation for a previous export. Records `revokes_entry_id`, `revoked: true`, and `revoked_at`. |
+| `revocation` | Append-only tombstone that withdraws an earlier export from further training use. Records `revokes_entry_id` (the target receipt), the same `clip_id` (the target clip), `revocation_reason`, `revoked: true`, and `revoked_at`. See §7.4. |
 
-Each entry carries `prev_entry_sha256`, the SHA-256 of the previous line's exact bytes (`null` for the first entry), forming a hash chain so that edits or removals can be detected.
+Each entry carries `prev_entry_sha256`, the SHA-256 of the previous line's exact bytes (`null` for the first entry), forming a hash chain so that edits or removals can be detected. Revocation tombstones are lines in that same chain. Recording one MUST append a line. It MUST NOT change the bytes of any earlier line.
 
 Transmission rules:
 
@@ -255,6 +287,8 @@ Transmission rules:
 - `public_key`: `ed25519:` + base64url (no padding) raw 32-byte public key.
 - `key_id` (optional): lowercase hex SHA-256 of the raw 32-byte public key. It is not part of the signing input. When it is present, verifiers MUST reject the receipt if it is not that digest.
 - `signed_at`: RFC 3339 time of signing.
+
+`handoff` (§4.7) is not this object. A `mechanics-only` clip has `provenance` null and MAY still record which delegation forced the downgrade.
 
 **Signing input.** The signature is computed over the UTF-8 bytes of these seven fields joined by a single LF (`
 `), with no trailing newline:
@@ -277,7 +311,34 @@ See [`examples/attributed-clip.json`](examples/attributed-clip.json) for a signe
 
 ### 7.4 Revocation
 
-A user MAY revoke a previously exported clip. The client appends a `revocation` ledger entry referencing the export, and MAY send a deletion request carrying the `clip_id` to the destination. Providers that honor ClipLedger SHOULD acknowledge revocation requests by `clip_id`. Whether and how a clip can be removed from already-trained models is an open question (§9).
+A user MAY withdraw a previously exported clip from further training use. Withdrawal is an append-only tombstone. The client MUST append a `revocation` entry and MUST NOT edit or delete the earlier `export` line. On that export, `revoked` stays `false`. The field is `true` only on the tombstone. The tombstone is one more link in the hash chain (§7.2).
+
+The tombstone names the receipt and the clip, and records why and when:
+
+| Field | Meaning |
+| --- | --- |
+| `revokes_entry_id` | Target receipt. The `entry_id` of an earlier `export` entry. |
+| `clip_id` | Target clip. The `clip_id` of that same export. This is the clip withdrawn from training. |
+| `revocation_reason` | Why the user withdrew it. A non-empty string of at most 500 characters. |
+| `revoked_at` | RFC 3339 timestamp of the withdrawal. |
+| `recorded_at` | RFC 3339 timestamp of this ledger append. It MAY equal `revoked_at`. |
+| `revoked` | MUST be `true` on the tombstone and `false` on `export` and `blocked` entries. |
+| `approved_by_user` | MUST be `true`. Recording a revocation is an explicit user action. |
+
+`exported_bytes` on a tombstone MUST be `null`, so the tombstone carries no second copy of the envelope. `destination` SHOULD name where the deletion request is sent. `envelope_sha256` and `payload_sha256` SHOULD copy the values from the target export so the withdrawn bytes stay identifiable.
+
+A conformant ledger MUST satisfy all of the following. [`reference/verify_ledger.py`](reference/verify_ledger.py) checks them.
+
+1. `revokes_entry_id` MUST name an `export` that already appears in the ledger. An unknown id, an id that appears only on a later line, or the id of a `blocked` entry or of another revocation is invalid.
+2. `clip_id` MUST equal the `clip_id` of that export.
+3. An export MUST have at most one revocation. A second tombstone with the same `revokes_entry_id` is a double revocation and is invalid.
+4. The **active** receipt set is every `export` that no valid revocation names. The **revoked** set is every export that a valid revocation names. `blocked` entries are not receipts: nothing left the client. They stay in the ledger and are reported separately.
+
+Each receipt is withdrawn on its own. A tombstone for one `entry_id` leaves every other export in the active set, including another export that carries the same `clip_id`.
+
+The client MAY send a deletion request carrying the `clip_id` to `destination`. Providers that honor ClipLedger SHOULD acknowledge the request by `clip_id` and SHOULD exclude that clip from training runs that have not yet consumed it. Revocation is a record and a request. It is not, by itself, deletion from weights that were already trained (§3.3, §9).
+
+[`examples/ledger.jsonl`](examples/ledger.jsonl) is a conformant chain: an export (`le_0001`), a blocked entry (`le_0002`), and a tombstone (`le_0003`) that withdraws `le_0001` with reason `Changed my mind` at `2026-12-21T17:00:00Z`. The export line is unchanged. After the tombstone, the active receipt set is empty and the revoked set is `le_0001`.
 
 ## 8. Six Normative Invariants & Failure Modes
 
@@ -285,7 +346,7 @@ A user MAY revoke a previously exported clip. The client appends a `revocation` 
 | --- | --- | --- | --- |
 | 1 | **Default-private** | New workspaces, bots, files, threads, connector outputs, browser state, and routines start as `private`. | Fail closed: treat untagged or unreadable items as `private`. |
 | 2 | **No silent flips** | App updates, migrations, sync, or re-auth flows never change a tier from `private` (or any tier) to a less restrictive one. Inheritance never raises connector output or browser state. | Revert to the previous tier, or to `private`; require explicit re-consent showing a diff of the change. |
-| 3 | **Taint propagation** | Any private file, memory, tool output, connector output, or browser state referenced in the window taints the payload. | Block payload upload; allow `mechanics-only` only after full redaction, or after redacting the private refs and recomputing taint. |
+| 3 | **Taint propagation** | Any private file, memory, tool output, connector output, browser state, or incorporated subagent or teammate output referenced in the window taints the payload. A `mechanics-only` hop lowers the clip to `mechanics-only`. Multi-hop chains stay strictest-wins across bots (§4.7). | Block payload upload; allow `mechanics-only` only after full redaction, or after redacting the private refs and recomputing taint. Refuse an export looser than the strictest hop. |
 | 4 | **Client-side redaction** | Redaction happens before network transmission, never on the server. | Abort upload if the redactor cannot run locally. |
 | 5 | **Exact-byte receipt** | The uploaded bytes must match the SHA-256 hash shown in the user preview. | Reject transmission on hash mismatch; require a fresh preview and approval. |
 | 6 | **Bounded window** | Clips include only the explicitly selected turns (at most 6; zero only for `routine_wake` or `background_run`) and at most 24 tool steps, never background history or another run. The trigger is always an explicit user action. | Drop out-of-window context before packaging; if it cannot be separated, or a cap is exceeded, abort. |

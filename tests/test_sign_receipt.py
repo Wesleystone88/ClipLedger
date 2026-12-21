@@ -443,12 +443,16 @@ def test_cli_signs_a_ledger_and_unsigned_ledger_still_verifies(tmp_path):
         [
             sys.executable, str(ROOT / "reference" / "verify_ledger.py"),
             "--verify-sigs",
+            "--summary",
             str(ROOT / "examples" / "ledger.jsonl"),
         ],
         check=False, capture_output=True, text=True,
     )
     assert ledger.returncode == 0, ledger.stderr
     assert "3 entries OK" in ledger.stdout
+    assert "receipts: 0 active, 1 revoked, 1 blocked" in ledger.stdout
+    assert "revoked: le_0001" in ledger.stdout
+    assert "blocked: le_0002" in ledger.stdout
 
     checked = subprocess.run(
         [
