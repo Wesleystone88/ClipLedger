@@ -391,6 +391,15 @@
           "additionalProperties": false
         }
       ]
+    },
+    "handoff": {
+      "type": "array",
+      "description": "Delegations whose output this clip incorporates or quotes. Optional and omitted when the clip quotes no other bot. Each element is one hop from a subagent or teammate bot. Prior hops nest in delegated_from. Strictest source_scope_tier in the chain wins (SPEC.md section 4.7). This is delegation provenance, not the authorship signature in provenance, so a mechanics-only clip may carry it while provenance is null.",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "$ref": "#/$defs/handoff"
+      }
     }
   },
   "allOf": [
@@ -513,5 +522,61 @@
       }
     }
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "handoff": {
+      "type": "object",
+      "description": "One hop across a bot boundary. source_scope_tier is this hop's own tier. delegated_from carries any output this source itself incorporated.",
+      "required": [
+        "source_id",
+        "source_scope_tier",
+        "kind",
+        "taint_inherited"
+      ],
+      "properties": {
+        "source_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "description": "Stable id of the source agent or subagent. A controlled identifier, never payload text."
+        },
+        "source_scope_tier": {
+          "enum": [
+            "private",
+            "mechanics-only",
+            "clip-shareable",
+            "attributed-open"
+          ],
+          "description": "This hop's own scope tier. The chain's effective tier is the strictest tier among this hop and every delegated_from hop."
+        },
+        "kind": {
+          "enum": [
+            "subagent",
+            "teammate"
+          ],
+          "description": "subagent: a background agent the parent delegated to. teammate: another bot."
+        },
+        "taint_inherited": {
+          "type": "boolean",
+          "description": "True when this hop, or a delegated_from hop, is stricter than the recipient was before the handoff. A false value does not drop a stricter source_scope_tier."
+        },
+        "delegated_from": {
+          "description": "Prior hop or hops this source incorporated. Bot A quoting subagent B, which quoted subagent C, records C here.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/handoff"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": {
+                "$ref": "#/$defs/handoff"
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
 }

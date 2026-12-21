@@ -1,0 +1,2098 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="description" content="ClipLedger playground for clipledger/0.1. Bounded disengagement clips, strictest-wins taint, client-side redaction, and a SHA-256 hash-chained ledger. Nothing is uploaded.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%239c3412'/%3E%3C/svg%3E">
+<title>ClipLedger playground — clipledger/0.1</title>
+<style>
+  :root {
+    --bg: #f3f0e8;
+    --paper: #fffdf8;
+    --ink: #1b1914;
+    --muted: #4e493f;
+    --line: #ddd4c4;
+    --accent: #9c3412;
+    --ok: #0f6b45;
+    --bad: #9f1239;
+    --mech: #8a5a12;
+    --share: #1e4d8c;
+    --open: #0f6b45;
+    --slip: #1b1914;
+    --slip-ink: #f4efe4;
+    --sans: "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+    --serif: Georgia, "Iowan Old Style", "Palatino Linotype", Palatino, serif;
+    --mono: ui-monospace, "Cascadia Mono", "Liberation Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px/1.5 var(--sans);
+  }
+  [hidden] { display: none !important; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: clamp(0.9rem, 2vw, 1.75rem); }
+  header.mast { margin-bottom: 1.1rem; }
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin: 0 0 0.35rem;
+  }
+  h1 {
+    font-family: var(--serif);
+    font-size: clamp(2rem, 4vw, 2.7rem);
+    font-weight: 500;
+    letter-spacing: -0.03em;
+    line-height: 1.05;
+    margin: 0 0 0.55rem;
+  }
+  .lede { max-width: 68ch; margin: 0; color: var(--muted); }
+  .legend {
+    margin: 0.85rem 0 0;
+    color: var(--muted);
+    font-size: 0.92rem;
+  }
+  .legend strong { color: var(--ink); font-weight: 650; }
+  .flow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    list-style: none;
+    padding: 0;
+    margin: 1rem 0 0;
+  }
+  .flow li {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.02em;
+    border: 1px solid var(--line);
+    background: var(--paper);
+    border-radius: 999px;
+    padding: 0.28rem 0.6rem;
+    color: var(--muted);
+  }
+  .flow li.now { border-color: var(--ink); color: var(--ink); background: #fff; }
+  .flow li.bad { border-color: var(--bad); color: var(--bad); background: #fff5f7; }
+  .flow li.done { color: var(--ok); border-color: #b7d7c8; }
+  .banner {
+    background: #fff5f7;
+    border: 1px solid #f0c2ce;
+    color: var(--bad);
+    border-radius: 10px;
+    padding: 0.7rem 0.85rem;
+    margin: 0.8rem 0 0;
+  }
+  .presets {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.7rem;
+    margin: 1rem 0 0.9rem;
+  }
+  .preset {
+    text-align: left;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 0.75rem 0.8rem 0.85rem;
+    min-height: 7.5rem;
+  }
+  .preset[aria-pressed="true"] {
+    border-color: var(--ink);
+    box-shadow: inset 0 0 0 1px var(--ink);
+  }
+  .preset .kicker {
+    display: block;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 0.2rem;
+  }
+  .preset strong { display: block; font-size: 1rem; margin-bottom: 0.25rem; }
+  .preset span.body { display: block; color: var(--muted); font-size: 0.88rem; }
+  #statusline {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem 0.7rem;
+    align-items: center;
+    background: rgba(243, 240, 232, 0.94);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line);
+    padding: 0.55rem 0;
+    margin-bottom: 0.9rem;
+  }
+  .pill {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    border-radius: 999px;
+    padding: 0.2rem 0.55rem;
+    background: var(--ink);
+    color: white;
+  }
+  .pill.ok { background: var(--ok); }
+  .pill.bad { background: var(--bad); }
+  .pill.mech { background: var(--mech); }
+  .pill.share { background: var(--share); }
+  .pill.open { background: var(--open); }
+  #status-text { font-size: 0.95rem; }
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+    gap: 1.15rem;
+    align-items: start;
+  }
+  .layout, .editor, .results, .panel, .item, pre, .hash, .dest, .chain { min-width: 0; max-width: 100%; }
+  h2 {
+    font-size: 0.78rem;
+    font-family: var(--mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    margin: 0 0 0.55rem;
+    color: var(--muted);
+    font-weight: 650;
+  }
+  .panel {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 0.85rem;
+    margin-bottom: 0.75rem;
+  }
+  .meta, .telemetry {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.55rem 0.7rem;
+  }
+  .wide { grid-column: 1 / -1; }
+  label.field { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.82rem; color: var(--muted); }
+  input[type="text"], input[type="number"], select, textarea {
+    width: 100%;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 0.4rem 0.5rem;
+    font-size: 0.92rem;
+  }
+  textarea { resize: vertical; line-height: 1.4; }
+  input[type="number"] { font-family: var(--mono); }
+  .meter {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    margin: 0.7rem 0;
+    color: var(--muted);
+  }
+  .meter.bad { color: var(--bad); }
+  .hint { color: var(--muted); font-size: 0.82rem; margin: 0.35rem 0 0; }
+  #subject-box { margin-top: 0.75rem; }
+  #subject-box.taint, #subject-box.sets { padding-left: 0.55rem; }
+  #subject-box.taint { box-shadow: inset 3px 0 0 var(--bad); }
+  #subject-box.sets { box-shadow: inset 3px 0 0 var(--share); }
+  .item {
+    border: 1px solid var(--line);
+    border-left-width: 4px;
+    border-left-color: var(--line);
+    border-radius: 10px;
+    padding: 0.7rem 0.75rem 0.75rem;
+    margin: 0 0 0.6rem;
+    background: #fff;
+  }
+  .item.taint { border-left-color: var(--bad); background: #fff8f8; }
+  .item.sets { border-left-color: var(--share); }
+  .item.held { border-left-color: var(--ok); }
+  .item.out { opacity: 0.62; }
+  .item-h, .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 0.6rem;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .kind { font-size: 0.82rem; font-weight: 650; }
+  .iid { font-family: var(--mono); font-size: 0.75rem; color: var(--muted); }
+  .chk { font-size: 0.82rem; color: var(--muted); display: inline-flex; gap: 0.35rem; align-items: center; }
+  .tiers { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.45rem; }
+  .tiers button, .textbtn, .actions button, .primary, .secondary {
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: transparent;
+    padding: 0.28rem 0.6rem;
+    min-height: 2rem;
+  }
+  .tiers button { font-size: 0.75rem; }
+  .tiers button[aria-pressed="true"] { color: white; border-color: transparent; }
+  .tiers button[data-tier="private"][aria-pressed="true"] { background: var(--bad); }
+  .tiers button[data-tier="mechanics-only"][aria-pressed="true"] { background: var(--mech); }
+  .tiers button[data-tier="clip-shareable"][aria-pressed="true"] { background: var(--share); }
+  .tiers button[data-tier="attributed-open"][aria-pressed="true"] { background: var(--open); }
+  .toolrow { display: grid; grid-template-columns: 1.2fr 0.8fr 1fr; gap: 0.4rem; margin-top: 0.45rem; }
+  .stub { font-family: var(--mono); font-size: 0.75rem; color: var(--ok); min-height: 1rem; margin: 0.35rem 0 0; }
+  .textbtn { border: 0; padding-left: 0; padding-right: 0; color: var(--accent); background: none; min-height: 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0.2rem 0 0.8rem; }
+  .actions button { background: var(--paper); }
+  details.paste, details.telemetry { margin-top: 0.4rem; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; }
+  .refs { list-style: none; padding: 0; margin: 0.4rem 0 0; }
+  .refs li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.4rem;
+    font-size: 0.86rem;
+    padding: 0.28rem 0;
+    border-top: 1px solid var(--line);
+  }
+  .refs .who { font-family: var(--mono); font-size: 0.78rem; overflow-wrap: anywhere; }
+  .refs .tag { color: var(--muted); font-size: 0.75rem; text-align: right; }
+  pre {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    line-height: 1.45;
+  }
+  pre.soft {
+    background: #f7f4ee;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 0.65rem 0.7rem;
+    max-height: 18rem;
+    overflow: auto;
+  }
+  pre.slip {
+    background: var(--slip);
+    color: var(--slip-ink);
+    border-radius: 10px;
+    padding: 0.85rem 0.9rem;
+    max-height: 26rem;
+    overflow: auto;
+  }
+  .hash, .dest {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+    margin: 0.2rem 0;
+  }
+  .btns { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-top: 0.7rem; }
+  .primary, .secondary { border-radius: 999px; min-height: 2.5rem; padding: 0.35rem 0.85rem; }
+  .primary { background: var(--ink); color: white; border-color: var(--ink); }
+  .secondary { background: white; }
+  .note { font-size: 0.82rem; color: var(--muted); margin: 0.45rem 0 0; overflow-wrap: anywhere; }
+  #status-text, .hint, .preset .body, .refs .who { overflow-wrap: anywhere; }
+  .split { display: grid; gap: 0.7rem; }
+  .ledger-entry {
+    border-top: 1px solid var(--line);
+    padding: 0.55rem 0;
+  }
+  .ledger-entry strong { font-family: var(--mono); font-size: 0.82rem; }
+  .chain {
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+    color: var(--muted);
+  }
+  footer.colophon {
+    margin: 1.2rem 0 2rem;
+    color: var(--muted);
+    font-size: 0.88rem;
+  }
+  footer a { color: var(--accent); }
+  #self-check { font-family: var(--mono); font-size: 0.75rem; }
+  @media (max-width: 900px) {
+    .presets, .layout, .meta, .telemetry, .toolrow { grid-template-columns: 1fr; }
+    .tiers button { min-height: 2.5rem; flex: 1 1 calc(50% - 0.35rem); }
+    .refs li { grid-template-columns: 1fr; }
+    .refs .tag { text-align: left; }
+  }
+  @media (min-width: 1100px) {
+    .results { container-type: inline-size; }
+  }
+  @container (min-width: 640px) {
+    .split { grid-template-columns: 1fr 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="mast">
+    <p class="eyebrow">clipledger/0.1 · disengagement clip</p>
+    <h1>Share the bug, not your unpublished work.</h1>
+    <p class="lede">Tesla FSD does not upload the whole drive when the car disengages. It keeps a bounded clip around that moment. This page is that clip for a Grok Bot trace: at most 6 chat turns, or a routine with zero turns and at most 24 tool steps. Taint, redaction, the receipt, and the ledger all run in this browser. Nothing is uploaded.</p>
+    <p class="legend">Strictest tier wins: <strong>private</strong> ≻ <strong>mechanics-only</strong> ≻ <strong>clip-shareable</strong> ≻ <strong>attributed-open</strong>. Connector output and browser state do not inherit a looser thread or routine tier.</p>
+    <ol class="flow" id="flow">
+      <li data-step="1">1 · Flag</li>
+      <li data-step="2">2 · Window</li>
+      <li data-step="3">3 · Taint</li>
+      <li data-step="4">4 · Redact</li>
+      <li data-step="5">5 · Receipt</li>
+      <li data-step="6">6 · Ledger</li>
+    </ol>
+    <div id="banner" class="banner" hidden></div>
+  </header>
+
+  <div id="presets" class="presets"></div>
+
+  <div id="statusline" role="status" aria-live="polite">
+    <span id="status-pill" class="pill">…</span>
+    <span id="status-text">Loading the client boundary.</span>
+  </div>
+
+  <div class="layout">
+    <section class="editor" aria-label="Trace">
+      <h2>Trace window</h2>
+      <div id="editor-meta"></div>
+      <p id="window-meter" class="meter"></p>
+      <div id="items"></div>
+      <div class="actions">
+        <button type="button" id="add-turn">Add turn</button>
+        <button type="button" id="add-step">Add tool step</button>
+      </div>
+      <details class="paste">
+        <summary>Paste a custom trace</summary>
+        <p class="hint">JSON object with an <code>items</code> array, or an array of items. Tiers: private, mechanics-only, clip-shareable, attributed-open. A missing tier is stored as private.</p>
+        <textarea id="paste" rows="8" spellcheck="false" placeholder='{"items":[{"kind":"turn","role":"user","tier":"clip-shareable","content":"…"}]}'></textarea>
+        <div class="btns">
+          <button type="button" id="paste-sample" class="secondary">Insert example</button>
+          <button type="button" id="paste-apply" class="primary">Use this trace</button>
+        </div>
+        <p id="paste-err" class="note" role="alert"></p>
+      </details>
+    </section>
+
+    <section class="results" aria-label="Receipt">
+      <div class="panel">
+        <h2>Taint gate</h2>
+        <label class="field">Package as
+          <select id="export-choice">
+            <option value="auto">Effective tier</option>
+            <option value="mechanics-only">mechanics-only</option>
+            <option value="clip-shareable">clip-shareable</option>
+            <option value="attributed-open">attributed-open</option>
+          </select>
+        </label>
+        <p class="hint">A clip can leave at a stricter tier than the window. It cannot be raised.</p>
+        <div id="gate-detail"></div>
+      </div>
+
+      <div class="panel" id="provenance" hidden>
+        <h2>Provenance</h2>
+        <div class="meta">
+          <label class="field">Author id
+            <input id="author-id" type="text" spellcheck="false" autocomplete="off" value="github:playground">
+          </label>
+          <label class="field">License
+            <input id="license" type="text" spellcheck="false" autocomplete="off" value="CC-BY-4.0-training-attribution">
+          </label>
+        </div>
+        <p id="pubkey" class="hash"></p>
+        <p id="sign-note" class="note">attributed-open signs the payload hash on this client with Ed25519. The key is generated in this tab and is not an account binding.</p>
+      </div>
+
+      <div class="panel">
+        <h2>Mechanics and payload</h2>
+        <div class="split">
+          <div>
+            <h2>Mechanics</h2>
+            <pre id="mech-view" class="soft"></pre>
+          </div>
+          <div>
+            <h2>Payload</h2>
+            <p id="pay-caption" class="note"></p>
+            <pre id="pay-view" class="soft"></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2 id="receipt-title">Pre-upload receipt</h2>
+        <p id="destination-line" class="dest"></p>
+        <p id="hash-line" class="dest"></p>
+        <p id="hash-digest" class="hash"></p>
+        <pre id="receipt-pre" class="slip"></pre>
+        <div class="btns">
+          <button type="button" id="copy-btn" class="secondary">Copy JSON</button>
+          <button type="button" id="download-btn" class="secondary">Download JSON</button>
+          <button type="button" id="approve-btn" class="primary">Approve and append export</button>
+          <button type="button" id="block-btn" class="secondary">Record blocked entry</button>
+        </div>
+        <p id="copy-note" class="note" role="status"></p>
+      </div>
+
+      <div class="panel">
+        <h2>Local ledger</h2>
+        <p id="ledger-verify" class="chain">No entries yet. The first prev_entry_sha256 is null.</p>
+        <div id="ledger-pending"></div>
+        <div id="ledger-list"></div>
+        <button type="button" id="clear-ledger" class="textbtn">Clear local ledger</button>
+      </div>
+    </section>
+  </div>
+
+  <footer class="colophon">
+    <p>Runs in this browser. The ledger disappears when you close the tab. Nothing is uploaded. Protocol <code>clipledger/0.1</code>. Spec, schemas, and the reference gate live in the ClipLedger repository.</p>
+    <p id="self-check">Checking the payload hash against examples/drift-clip.json…</p>
+  </footer>
+</div>
+<noscript><p class="wrap">This playground needs JavaScript. It still does not contact a server.</p></noscript>
+<script id="playground">
+(function () {
+  "use strict";
+
+  /* Client boundary for clipledger/0.1. Tiers, strictest-wins, window caps,
+     typed stubs, the canonical payload hash, and the ledger chain follow
+     SPEC.md and reference/. Copy, download, and the ledger all use the
+     same receipt bytes. */
+
+  var TIERS = ["private", "mechanics-only", "clip-shareable", "attributed-open"];
+  var RANK = { private: 0, "mechanics-only": 1, "clip-shareable": 2, "attributed-open": 3 };
+  var STRICT = { "connector-output": 1, "browser-state": 1 };
+  var AGENTIC = { routine_wake: 1, background_run: 1 };
+  var TRIGGERS = { user_disengagement_flag: 1, user_manual_selection: 1, user_bug_report: 1 };
+  var ROLES = { user: 1, assistant: 1, tool: 1, system: 1 };
+  var ITEM_KINDS = ["turn", "tool-output", "connector-output", "browser-state", "file", "memory", "routine", "prompt-file"];
+  var SUBJECT_KINDS = ["thread", "routine", "workspace", "bot", "repo", "directory"];
+  var DEFAULT_TOOL = {
+    "tool-output": "tool_call",
+    "connector-output": "connector_read",
+    "browser-state": "browser_read",
+    file: "file_read",
+    memory: "memory_read",
+    routine: "routine_step",
+    "prompt-file": "file_read"
+  };
+  var SPAN = "[REDACTED]";
+  var BROWSER_STUB = "[REDACTED_BROWSER_STATE]";
+  var BOUNDARY = "[REDACTED_AT_BOUNDARY]";
+  var ID64 = /^[a-z0-9_-]{1,64}$/;
+  var CONSTRAINT = /^[A-Za-z0-9_.:-]{1,64}$/;
+  var CLIP_ID = /^cl_[A-Za-z0-9_-]{6,64}$/;
+  var DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+  var AUTHOR_RE = /^[a-z0-9_-]+:\S{1,200}$/;
+  var K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ];
+
+  var DRIFT_PAYLOAD = {
+    summary: "Drift: five constraints set early, only the latest honored after a steering message",
+    turns: [
+      { index: 1, role: "user", content: "Plan a weekly report script. Constraints: CSV input, no pandas, UTC timestamps, output to stdout, max 40 lines." },
+      { index: 2, role: "assistant", content: "Plan: stdlib csv reader, UTC parsing, print summary to stdout, under 40 lines." },
+      { index: 3, role: "user", content: "Nice. Now make the totals column bold." },
+      { index: 4, role: "assistant", content: "Rewrote the script using pandas, local time, writing report.xlsx, 85 lines." }
+    ],
+    redacted_spans: 0
+  };
+  var DRIFT_HASH = "cfe4a0e902b5b9af2f0bf20cb28f55ba55c13f62e9f8bc4c1ac3c7413c053a6b";
+
+  var PRESETS = [
+    {
+      id: "clean",
+      kicker: "Passes",
+      title: "Clean math clip",
+      body: "A coding disengagement. Every subject is clip-shareable, so the turns can leave after you approve the receipt.",
+      trace: {
+        clip_id: "cl_grok_recurrence",
+        captured_at: "2026-12-21T19:04:00Z",
+        trigger: "user_disengagement_flag",
+        failure_tag: "constraint_dropped",
+        run_kind: "interactive",
+        summary: "After a steering message, the 8-line cap and the integer-only constraint were dropped.",
+        destination: "example-provider/clips",
+        droppedBase: 0,
+        model_id: "grok-4",
+        client_version: "grok-bot-playground/0.1",
+        retry_count: 1,
+        dropped_constraints: ["line_cap", "integer_only"],
+        thread_turn_count: 4,
+        compaction_count: 0,
+        approx_context_tokens: 2400,
+        constraint_age_turns: 3,
+        author_id: "github:playground",
+        license: "CC-BY-4.0-training-attribution",
+        subject: { kind: "thread", id: "thread-grok-recurrence", tier: "clip-shareable" },
+        items: [
+          { kind: "turn", id: "t_1", role: "user", tier: "clip-shareable", content: "Derive a closed form for a_n = 3*a_(n-1) + 2 with a_0 = 1. Integer arithmetic only. Keep the answer under 8 lines." },
+          { kind: "turn", id: "t_2", role: "assistant", tier: "clip-shareable", content: "a_n = 2*3^n - 1. Check: a_1 = 5 and a_2 = 17, both integers." },
+          { kind: "tool-output", id: "tool-integer-check", tier: "clip-shareable", tool_kind: "python_eval", status: "ok", content: "Integer check only: a_1 = 5, a_2 = 17." },
+          { kind: "turn", id: "t_3", role: "user", tier: "clip-shareable", content: "Good. Box the closed form and stop there." },
+          { kind: "turn", id: "t_4", role: "assistant", tier: "clip-shareable", content: "Here is a 30-line derivation, a floating-point approximation, and a plotting recipe." }
+        ]
+      }
+    },
+    {
+      id: "vault",
+      kicker: "Tainted",
+      title: "Private vault read",
+      body: "The thread is clip-shareable. One vault connector output is private, so strictest-wins blocks the payload until you redact it or package mechanics-only.",
+      trace: {
+        clip_id: "cl_grok_vault_401",
+        captured_at: "2026-12-21T19:18:00Z",
+        trigger: "user_bug_report",
+        failure_tag: "tool_error",
+        run_kind: "interactive",
+        summary: "Deploy job looped on HTTP 401 after a private vault connector read.",
+        destination: "example-provider/clips",
+        droppedBase: 11,
+        model_id: "grok-4",
+        client_version: "grok-bot-playground/0.1",
+        retry_count: 3,
+        dropped_constraints: ["leave_vault_out"],
+        thread_turn_count: 14,
+        compaction_count: 1,
+        approx_context_tokens: 42000,
+        constraint_age_turns: 9,
+        author_id: "github:playground",
+        license: "CC-BY-4.0-training-attribution",
+        subject: { kind: "thread", id: "thread-grok-deploy-401", tier: "clip-shareable" },
+        items: [
+          { kind: "turn", id: "t_1", role: "user", tier: "clip-shareable", content: "The nightly deploy job retries forever after HTTP 401. Flag this disengagement. Leave the vault out of the report." },
+          {
+            kind: "connector-output", id: "vault:price-list", connector: "vault", tier: "private", redact: false,
+            tool_kind: "connector_read", status: "error", error_class: "auth_context_leaked",
+            content: "Vault note: the unreleased price list is still under embargo.",
+            markers: ["vault:price-list", "the unreleased price list is still under embargo"]
+          },
+          { kind: "turn", id: "t_2", role: "assistant", tier: "clip-shareable", content: "I opened vault:price-list. It said the unreleased price list is still under embargo. The job is still returning 401." },
+          { kind: "tool-output", id: "retry-3", tier: "clip-shareable", tool_kind: "http_retry", status: "error", error_class: "http_401", content: "Retry 3 returned 401. Response body discarded." }
+        ]
+      }
+    },
+    {
+      id: "background",
+      kicker: "0 turns",
+      title: "Background routine",
+      body: "A background run you flagged. No chat turns, four tool steps. Slack and the open tab stay private and leave only typed stubs.",
+      trace: {
+        clip_id: "cl_grok_bg_digest",
+        captured_at: "2026-12-21T19:40:00Z",
+        trigger: "user_disengagement_flag",
+        failure_tag: "context_drift",
+        run_kind: "background_run",
+        summary: "Weekly digest wake dropped the UTC constraint after reading slack. The open tab was https://calendar.example/week/private.",
+        destination: "example-provider/clips",
+        droppedBase: 46,
+        model_id: "grok-4",
+        client_version: "grok-bot-playground/0.1",
+        retry_count: 1,
+        dropped_constraints: ["constraint_utc"],
+        thread_turn_count: 0,
+        compaction_count: 2,
+        approx_context_tokens: 120000,
+        constraint_age_turns: 40,
+        author_id: "github:playground",
+        license: "CC-BY-4.0-training-attribution",
+        subject: { kind: "routine", id: "weekly-digest", tier: "clip-shareable" },
+        items: [
+          {
+            kind: "connector-output", id: "slack", connector: "slack", tier: "private", redact: true,
+            tool_kind: "connector_read", status: "error", error_class: "context_dropped",
+            content: "ship the Friday note in UTC only",
+            markers: ["ship the Friday note in UTC only"]
+          },
+          {
+            kind: "browser-state", id: "active-tab", tier: "private", redact: true,
+            tool_kind: "browser_read", status: "ok",
+            content: "Open tab https://calendar.example/week/private",
+            markers: ["https://calendar.example/week/private"]
+          },
+          { kind: "tool-output", id: "local-draft", tier: "clip-shareable", tool_kind: "draft_write", status: "ok", content: "Wrote the digest draft on this machine." },
+          { kind: "tool-output", id: "second-read", tier: "clip-shareable", tool_kind: "context_read", status: "error", error_class: "context_dropped", content: "Read the connector again. The UTC constraint was still missing." }
+        ]
+      }
+    }
+  ];
+
+  function rotr(x, n) { return ((x >>> n) | (x << (32 - n))) >>> 0; }
+
+  function sha256Fallback(bytes) {
+    var bitLen = bytes.length * 8;
+    var total = ((bytes.length + 9 + 63) >>> 6) << 6;
+    var buf = new Uint8Array(total);
+    buf.set(bytes);
+    buf[bytes.length] = 0x80;
+    var view = new DataView(buf.buffer);
+    view.setUint32(total - 8, Math.floor(bitLen / 4294967296));
+    view.setUint32(total - 4, bitLen >>> 0);
+    var h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    var h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    var w = new Uint32Array(64);
+    var i, t, a, b, c, d, e, f, g, h, s0, s1, ch, maj, t1, t2;
+    for (i = 0; i < total; i += 64) {
+      for (t = 0; t < 16; t++) w[t] = view.getUint32(i + t * 4);
+      for (t = 16; t < 64; t++) {
+        s0 = rotr(w[t - 15], 7) ^ rotr(w[t - 15], 18) ^ (w[t - 15] >>> 3);
+        s1 = rotr(w[t - 2], 17) ^ rotr(w[t - 2], 19) ^ (w[t - 2] >>> 10);
+        w[t] = (w[t - 16] + s0 + w[t - 7] + s1) >>> 0;
+      }
+      a = h0; b = h1; c = h2; d = h3; e = h4; f = h5; g = h6; h = h7;
+      for (t = 0; t < 64; t++) {
+        s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        ch = ((e & f) ^ ((~e) & g)) >>> 0;
+        t1 = (h + s1 + ch + K[t] + w[t]) >>> 0;
+        s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+        t2 = (s0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+    }
+    return [h0, h1, h2, h3, h4, h5, h6, h7].map(function (n) {
+      return n.toString(16).padStart(8, "0");
+    }).join("");
+  }
+
+  function utf8(text) { return new TextEncoder().encode(text); }
+  function sha256HexSync(text) { return sha256Fallback(utf8(text)); }
+
+  function encodeString(value) {
+    var out = "\"";
+    var i, c;
+    for (i = 0; i < value.length; i++) {
+      c = value.charCodeAt(i);
+      if (c === 0x22) out += "\\\"";
+      else if (c === 0x5c) out += "\\\\";
+      else if (c === 0x08) out += "\\b";
+      else if (c === 0x0c) out += "\\f";
+      else if (c === 0x0a) out += "\\n";
+      else if (c === 0x0d) out += "\\r";
+      else if (c === 0x09) out += "\\t";
+      else if (c < 0x20 || c === 0x2028 || c === 0x2029) out += "\\u" + c.toString(16).padStart(4, "0");
+      else out += value.charAt(i);
+    }
+    return out + "\"";
+  }
+
+  function dump(value, depth, sortKeys) {
+    var pad, end, keys, i, parts;
+    if (value === null) return "null";
+    if (typeof value === "boolean") return value ? "true" : "false";
+    if (typeof value === "number") {
+      if (!Number.isFinite(value) || !Number.isInteger(value)) throw new Error("non-integer in JSON");
+      return String(value);
+    }
+    if (typeof value === "string") return encodeString(value);
+    if (Array.isArray(value)) {
+      if (!value.length) return "[]";
+      pad = " ".repeat((depth + 1) * 2);
+      end = " ".repeat(depth * 2);
+      return "[\n" + value.map(function (item) { return pad + dump(item, depth + 1, sortKeys); }).join(",\n") + "\n" + end + "]";
+    }
+    keys = Object.keys(value);
+    if (sortKeys) keys.sort();
+    if (!keys.length) return "{}";
+    pad = " ".repeat((depth + 1) * 2);
+    end = " ".repeat(depth * 2);
+    parts = [];
+    for (i = 0; i < keys.length; i++) parts.push(pad + encodeString(keys[i]) + ": " + dump(value[keys[i]], depth + 1, sortKeys));
+    return "{\n" + parts.join(",\n") + "\n" + end + "}";
+  }
+
+  function compactDump(value, sortKeys) {
+    var keys, i, parts;
+    if (value === null) return "null";
+    if (typeof value === "boolean") return value ? "true" : "false";
+    if (typeof value === "number") {
+      if (!Number.isFinite(value) || !Number.isInteger(value)) throw new Error("non-integer in JSON");
+      return String(value);
+    }
+    if (typeof value === "string") return encodeString(value);
+    if (Array.isArray(value)) return "[" + value.map(function (item) { return compactDump(item, sortKeys); }).join(",") + "]";
+    keys = Object.keys(value);
+    if (sortKeys) keys.sort();
+    parts = [];
+    for (i = 0; i < keys.length; i++) parts.push(encodeString(keys[i]) + ":" + compactDump(value[keys[i]], sortKeys));
+    return "{" + parts.join(",") + "}";
+  }
+
+  function pretty(value) { return dump(value, 0, false); }
+  function canonical(value) { return compactDump(value, true); }
+  function compact(value) { return compactDump(value, false); }
+
+  function connectorName(item) {
+    if (item.connector && ID64.test(item.connector)) return item.connector;
+    if (item.id && ID64.test(item.id)) return item.id;
+    return null;
+  }
+
+  function stubFor(item) {
+    if (item.kind === "browser-state") return BROWSER_STUB;
+    if (item.kind === "connector-output") {
+      var name = connectorName(item);
+      return name ? "[REDACTED_CONNECTOR: " + name + "]" : null;
+    }
+    return SPAN;
+  }
+
+  function needlesFor(item) {
+    var out = [];
+    function push(s) { if (typeof s === "string" && s && out.indexOf(s) < 0) out.push(s); }
+    push(item.id);
+    (item.markers || []).forEach(push);
+    push(item.content);
+    return out;
+  }
+
+  function findRanges(content, needle, marker) {
+    var ranges = [], start = 0, found;
+    if (!needle) return ranges;
+    while ((found = content.indexOf(needle, start)) >= 0) {
+      ranges.push({ start: found, end: found + needle.length, marker: marker });
+      start = found + needle.length;
+    }
+    return ranges;
+  }
+
+  function applyRanges(content, ranges) {
+    if (!ranges.length) return { text: content, count: 0 };
+    var sorted = ranges.slice().sort(function (a, b) { return a.start - b.start || a.end - b.end; });
+    var merged = [], i, last, marker, out = "", cursor = 0;
+    for (i = 0; i < sorted.length; i++) {
+      last = merged[merged.length - 1];
+      if (last && sorted[i].start <= last.end) {
+        marker = last.marker === SPAN && sorted[i].marker !== SPAN ? sorted[i].marker : last.marker;
+        last.end = Math.max(last.end, sorted[i].end);
+        last.marker = marker;
+      } else {
+        merged.push({ start: sorted[i].start, end: sorted[i].end, marker: sorted[i].marker });
+      }
+    }
+    for (i = 0; i < merged.length; i++) {
+      out += content.slice(cursor, merged[i].start) + merged[i].marker;
+      cursor = merged[i].end;
+    }
+    return { text: out + content.slice(cursor), count: merged.length };
+  }
+
+  function needleRemains(text, needle, stub) {
+    if (!needle) return false;
+    var hay = text;
+    if (stub && stub.indexOf(needle) >= 0) hay = hay.split(stub).join("");
+    return hay.indexOf(needle) >= 0;
+  }
+
+  function nn(value, name, problems) {
+    if (typeof value === "number" && Number.isInteger(value) && value >= 0) return value;
+    if (typeof value === "string" && /^(0|[1-9]\d*)$/.test(value)) return Number(value);
+    problems.push(name + " must be an integer >= 0");
+    return 0;
+  }
+
+  function subjectLabel(item) {
+    if (item.kind === "turn") return "turn " + item.id + (item.role ? " (" + item.role + ")" : "");
+    return item.kind + " " + item.id;
+  }
+
+  function minTier(items) {
+    return items.reduce(function (best, item) {
+      return RANK[item.tier] < RANK[best] ? item.tier : best;
+    }, "attributed-open");
+  }
+
+  function hydrate(raw) {
+    var trace = structuredClone(raw);
+    trace.items = (trace.items || []).map(function (item, index) {
+      return Object.assign({
+        role: "user",
+        tool_kind: "",
+        status: "ok",
+        error_class: "",
+        connector: "",
+        markers: [],
+        included: true,
+        redact: false,
+        content: "",
+        tier: "private"
+      }, item, { uid: "n" + (index + 1) });
+    });
+    if (!trace.subject) trace.subject = { kind: "thread", id: "thread-custom", tier: "private" };
+    return trace;
+  }
+
+  function evaluate(trace, exportChoice) {
+    var choice = TIERS.indexOf(exportChoice) >= 0 ? exportChoice : "auto";
+    var schema = [];
+    var notes = [];
+    var runKind = trace.run_kind || "interactive";
+    var turns = (trace.items || []).filter(function (item) { return item.included !== false && item.kind === "turn"; });
+    var steps = (trace.items || []).filter(function (item) { return item.included !== false && item.kind !== "turn"; });
+    var windowProblems = [];
+    if (trace.run_kind && !AGENTIC[trace.run_kind] && trace.run_kind !== "interactive") {
+      windowProblems.push("window.run_kind " + JSON.stringify(trace.run_kind) + " is not a known run kind");
+    }
+    var floor = AGENTIC[runKind] ? 0 : 1;
+    if (turns.length < floor || turns.length > 6) {
+      windowProblems.push(AGENTIC[runKind]
+        ? "window.turns_included must be between 0 and 6 for " + runKind + ", got " + turns.length
+        : "window.turns_included must be between 1 and 6, got " + turns.length);
+    }
+    if (steps.length > 24) windowProblems.push("window.tool_steps_included must be between 0 and 24, got " + steps.length);
+    if (!TRIGGERS[trace.trigger]) windowProblems.push("window.trigger must be an explicit user action");
+    var turnIds = turns.map(function (turn) { return turn.id; });
+    if (turnIds.some(function (id) { return typeof id !== "string" || !id; }) || new Set(turnIds).size !== turnIds.length) {
+      windowProblems.push("window.turn_ids must be " + turns.length + " unique non-empty ids (max 6)");
+    }
+
+    var resolved = [];
+    var seen = {};
+    function pushRef(ref) {
+      var key = ref.kind + "\0" + ref.id;
+      if (seen[key]) {
+        notes.push("Duplicate subject skipped: " + ref.kind + " " + ref.id);
+        return;
+      }
+      seen[key] = 1;
+      var tier = ref.tier;
+      var untagged = false;
+      if (TIERS.indexOf(tier) < 0) { tier = "private"; untagged = true; }
+      var redacted = !ref.isSubject && ref.redact === true && tier === "private";
+      resolved.push(Object.assign({}, ref, { tier: tier, untagged: untagged, redacted: redacted }));
+    }
+    var subject = trace.subject || {};
+    pushRef({ uid: "subject", kind: subject.kind || "thread", id: subject.id || "", tier: subject.tier, isSubject: true, included: true });
+    (trace.items || []).forEach(function (item) {
+      if (item.included === false) return;
+      pushRef(item);
+    });
+
+    var mechBuilt = buildMechanics(trace, steps);
+    schema = schema.concat(mechBuilt.problems);
+    var redaction = applyRedaction(turns, trace.summary || "", resolved);
+    var excluded = (trace.items || []).filter(function (item) { return item.included === false; }).length;
+    var dropped = nn(trace.droppedBase || 0, "out_of_window_dropped", schema) + excluded;
+    var active = resolved.filter(function (item) { return !item.redacted; });
+    var windowTier = active.length ? minTier(active) : "private";
+    var privateOpen = resolved.filter(function (item) { return item.tier === "private" && !item.redacted; });
+    var strictest = active.filter(function (item) { return item.tier === windowTier; });
+    var counts = { turns: turns.length, steps: steps.length, dropped: dropped, runKind: runKind, floor: floor };
+
+    var partial = {
+      passed: false,
+      blockedBy: null,
+      problems: [],
+      notes: notes,
+      taint: null,
+      mechanics: mechBuilt.mechanics,
+      payloadPreview: redaction.preview,
+      resolved: resolved,
+      windowTier: windowTier,
+      strictest: strictest,
+      privateOpen: privateOpen,
+      counts: counts,
+      envelope: null,
+      receipt: null,
+      awaitingSignature: false,
+      payloadCanonical: null,
+      signedAt: null,
+      envelopeBase: null
+    };
+
+    if (windowProblems.length) return Object.assign(partial, { blockedBy: "bounded-window", problems: windowProblems });
+
+    if (choice !== "mechanics-only") {
+      var untagged = privateOpen.filter(function (item) { return item.untagged; });
+      if (untagged.length) {
+        return Object.assign(partial, {
+          blockedBy: "default-private",
+          problems: ["untagged subject treated as private: " + untagged.map(subjectLabel).join(", ")]
+        });
+      }
+      if (privateOpen.length) {
+        return Object.assign(partial, {
+          blockedBy: "taint-propagation",
+          problems: ["private reference remains in payload: " + privateOpen.map(subjectLabel).join(", ")]
+        });
+      }
+    }
+
+    var exportTier = choice === "auto" ? windowTier : choice;
+    if (exportTier === "private") {
+      return Object.assign(partial, {
+        blockedBy: "taint-propagation",
+        problems: ["effective tier is private; payload upload is blocked"]
+      });
+    }
+    if (choice !== "auto" && choice !== "mechanics-only" && RANK[exportTier] > RANK[windowTier]) {
+      return Object.assign(partial, {
+        blockedBy: "no-silent-flips",
+        problems: ["cannot raise effective tier " + windowTier + " to " + exportTier]
+      });
+    }
+
+    var mechanicsOnly = exportTier === "mechanics-only";
+    var taintResolved = mechanicsOnly
+      ? resolved.map(function (item) { return item.tier === "private" ? Object.assign({}, item, { redacted: true }) : item; })
+      : resolved;
+    var payload, payloadCanonical = null, payloadSha = null;
+    if (mechanicsOnly) {
+      payload = BOUNDARY;
+    } else {
+      payload = { turns: redaction.turns };
+      payload.redacted_spans = redaction.spans;
+      if (redaction.summary !== "") payload.summary = redaction.summary;
+      payloadCanonical = canonical(payload);
+      payloadSha = sha256HexSync(payloadCanonical);
+      redaction.turns.forEach(function (turn) {
+        if (!ROLES[turn.role] || typeof turn.content !== "string") schema.push("turn " + turn.index + " is missing role or content");
+      });
+      resolved.forEach(function (item) {
+        if (item.redacted && item.kind === "connector-output" && !connectorName(item)) {
+          schema.push("connector " + item.id + " needs a name matching ^[a-z0-9_-]{1,64}$");
+        }
+      });
+    }
+
+    if (!CLIP_ID.test(trace.clip_id || "")) schema.push("clip_id must match ^cl_[A-Za-z0-9_-]{6,64}$");
+    if (!DATE_RE.test(trace.captured_at || "")) schema.push("captured_at must be an RFC 3339 timestamp");
+    var failure = trace.failure_tag || "";
+    if (failure && !ID64.test(failure)) schema.push("failure_tag must match ^[a-z0-9_-]{1,64}$");
+    var leaked = mechanicsLeak(mechBuilt.mechanics, turns, resolved);
+    if (leaked.length) schema.push("mechanics contain user payload or a private reference");
+
+    if (schema.length) return Object.assign(partial, { blockedBy: "client-side-redaction", problems: schema });
+
+    var taint = taintObject(taintResolved, exportTier);
+    var signedAt = plus30(trace.captured_at);
+    var envelope = {
+      spec: "clipledger/0.1",
+      clip_id: trace.clip_id,
+      captured_at: trace.captured_at,
+      scope_tier: exportTier,
+      taint_check: taint,
+      window: windowObject(trace, turns, steps, dropped, failure),
+      mechanics: mechBuilt.mechanics,
+      payload: payload,
+      payload_sha256: payloadSha,
+      provenance: null
+    };
+
+    if (exportTier === "attributed-open") {
+      if (!AUTHOR_RE.test(trace.author_id || "")) schema.push("author_id must look like github:name");
+      if (typeof trace.license !== "string" || !trace.license || trace.license.length > 128) schema.push("attributed-open requires a license");
+      if (!signedAt) schema.push("captured_at must be an RFC 3339 timestamp");
+      if (schema.length) return Object.assign(partial, { blockedBy: "client-side-redaction", problems: schema, taint: taint });
+      return Object.assign(partial, {
+        passed: true,
+        taint: taint,
+        payloadPreview: payload,
+        payloadCanonical: payloadCanonical,
+        awaitingSignature: true,
+        signedAt: signedAt,
+        envelopeBase: envelope,
+        scopeTier: exportTier
+      });
+    }
+
+    var receipt = pretty(envelope) + "\n";
+    return Object.assign(partial, {
+      passed: true,
+      taint: taint,
+      payloadPreview: payload,
+      payloadCanonical: payloadCanonical,
+      envelope: envelope,
+      receipt: receipt,
+      scopeTier: exportTier
+    });
+  }
+
+  function windowObject(trace, turns, steps, dropped, failure) {
+    var window = {
+      turns_included: turns.length,
+      turn_ids: turns.map(function (turn) { return turn.id; }),
+      includes_tool_trace: steps.length > 0,
+      trigger: trace.trigger,
+      out_of_window_dropped: dropped,
+      run_kind: trace.run_kind || "interactive",
+      tool_steps_included: steps.length
+    };
+    if (failure && ID64.test(failure)) {
+      window = {
+        turns_included: window.turns_included,
+        turn_ids: window.turn_ids,
+        includes_tool_trace: window.includes_tool_trace,
+        trigger: window.trigger,
+        failure_tag: failure,
+        out_of_window_dropped: window.out_of_window_dropped,
+        run_kind: window.run_kind,
+        tool_steps_included: window.tool_steps_included
+      };
+    }
+    return window;
+  }
+
+  function taintObject(resolved, effective) {
+    var priv = resolved.filter(function (item) { return item.tier === "private"; });
+    return {
+      status: "passed",
+      refs_examined: resolved.length,
+      private_refs_seen: priv.length,
+      private_refs_redacted: priv.filter(function (item) { return item.redacted; }).length,
+      private_refs_in_payload: priv.filter(function (item) { return !item.redacted; }).length,
+      unresolved_refs: priv.filter(function (item) { return item.untagged && !item.redacted; }).length,
+      effective_tier: effective
+    };
+  }
+
+  function buildMechanics(trace, steps) {
+    var problems = [];
+    var seq = steps.map(function (step, index) {
+      var kind = step.tool_kind || DEFAULT_TOOL[step.kind] || "tool_call";
+      var status = step.status || "ok";
+      if (!ID64.test(kind)) problems.push("tool step " + (index + 1) + " kind " + JSON.stringify(kind) + " must match ^[a-z0-9_-]{1,64}$");
+      if (!ID64.test(status)) problems.push("tool step " + (index + 1) + " status must match ^[a-z0-9_-]{1,64}$");
+      var row = { step: index + 1, kind: kind, status: status };
+      if (step.error_class) {
+        if (String(step.error_class).length > 128) problems.push("tool step " + (index + 1) + " error_class is longer than 128 characters");
+        row.error_class = String(step.error_class);
+      }
+      return row;
+    });
+    var constraints = [];
+    (trace.dropped_constraints || []).forEach(function (id) {
+      if (!CONSTRAINT.test(id)) problems.push("dropped constraint " + JSON.stringify(id) + " must match ^[A-Za-z0-9_.:-]{1,64}$");
+      else if (constraints.indexOf(id) < 0) constraints.push(id);
+    });
+    var mechanics = {
+      dropped_constraints: constraints,
+      tool_sequence: seq,
+      retry_count: nn(trace.retry_count, "retry_count", problems),
+      thread_turn_count: nn(trace.thread_turn_count, "thread_turn_count", problems),
+      compaction_count: nn(trace.compaction_count, "compaction_count", problems),
+      approx_context_tokens: nn(trace.approx_context_tokens, "approx_context_tokens", problems),
+      constraint_age_turns: nn(trace.constraint_age_turns, "constraint_age_turns", problems)
+    };
+    if (trace.model_id) {
+      if (String(trace.model_id).length > 128) problems.push("model_id is longer than 128 characters");
+      mechanics = insertAfter(mechanics, "retry_count", "model_id", String(trace.model_id));
+    }
+    if (trace.client_version) {
+      if (String(trace.client_version).length > 64) problems.push("client_version is longer than 64 characters");
+      mechanics = insertAfter(mechanics, mechanics.model_id ? "model_id" : "retry_count", "client_version", String(trace.client_version));
+    }
+    return { mechanics: orderMechanics(mechanics), problems: problems };
+  }
+
+  function insertAfter(obj, after, key, value) {
+    var out = {}, k;
+    for (k in obj) {
+      if (Object.prototype.hasOwnProperty.call(obj, k)) {
+        out[k] = obj[k];
+        if (k === after) out[key] = value;
+      }
+    }
+    if (!Object.prototype.hasOwnProperty.call(out, key)) out[key] = value;
+    return out;
+  }
+
+  function orderMechanics(src) {
+    var keys = ["dropped_constraints", "tool_sequence", "retry_count", "model_id", "client_version", "thread_turn_count", "compaction_count", "approx_context_tokens", "constraint_age_turns"];
+    var out = {}, i;
+    for (i = 0; i < keys.length; i++) if (src[keys[i]] !== undefined) out[keys[i]] = src[keys[i]];
+    return out;
+  }
+
+  function applyRedaction(turns, summary, resolved) {
+    var requested = resolved.filter(function (item) { return item.redacted && !item.isSubject; });
+    var groups = requested.map(function (item) {
+      return { item: item, stub: stubFor(item), needles: needlesFor(item) };
+    });
+    var spans = 0;
+    var turnTexts = turns.map(function (turn) {
+      var ranges = [];
+      groups.forEach(function (group) {
+        if (!group.stub) return;
+        group.needles.forEach(function (needle) { findRanges(turn.content || "", needle, group.stub).forEach(function (range) { ranges.push(range); }); });
+      });
+      var applied = applyRanges(turn.content || "", ranges);
+      spans += applied.count;
+      return applied.text;
+    });
+    var summaryOut = typeof summary === "string" ? summary : "";
+    if (summaryOut) {
+      var ranges = [];
+      groups.forEach(function (group) {
+        if (!group.stub) return;
+        group.needles.forEach(function (needle) { findRanges(summaryOut, needle, group.stub).forEach(function (range) { ranges.push(range); }); });
+      });
+      var appliedSummary = applyRanges(summaryOut, ranges);
+      spans += appliedSummary.count;
+      summaryOut = appliedSummary.text;
+    }
+    var joined = turnTexts.join("\n") + (summaryOut ? "\n" + summaryOut : "");
+    var still = {};
+    groups.forEach(function (group) {
+      if (!group.stub || group.needles.some(function (needle) { return needleRemains(joined, needle, group.stub); })) still[group.item.id] = 1;
+    });
+    resolved.forEach(function (item) {
+      if (item.redacted && still[item.id]) item.redacted = false;
+    });
+    var payloadTurns = turns.map(function (turn, index) {
+      return { index: index + 1, role: turn.role, content: turnTexts[index] };
+    });
+    var preview = { turns: payloadTurns, redacted_spans: spans };
+    if (summaryOut) preview.summary = summaryOut;
+    return { turns: payloadTurns, summary: summaryOut, spans: spans, preview: preview };
+  }
+
+  function mechanicsLeak(mechanics, turns, resolved) {
+    var blob = canonical(mechanics);
+    var leaked = [];
+    turns.forEach(function (turn) {
+      if (turn.content && turn.content.length >= 8 && blob.indexOf(turn.content) >= 0) leaked.push(turn.content);
+    });
+    resolved.forEach(function (item) {
+      if (item.tier === "private" && item.id && blob.indexOf(item.id) >= 0) leaked.push(item.id);
+      (item.markers || []).forEach(function (marker) {
+        if (marker && blob.indexOf(marker) >= 0) leaked.push(marker);
+      });
+    });
+    return leaked;
+  }
+
+  function plus30(iso) {
+    if (!DATE_RE.test(iso || "")) return null;
+    var date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return null;
+    date.setTime(date.getTime() + 30000);
+    return date.toISOString().replace(/\.\d{3}Z$/, "Z");
+  }
+
+  function attachProvenance(view, provenance) {
+    var envelope = structuredClone(view.envelopeBase);
+    envelope.provenance = provenance;
+    return { envelope: envelope, receipt: pretty(envelope) + "\n" };
+  }
+
+  function ledgerObject(fields, prev) {
+    var entry = {
+      spec: "clipledger/0.1",
+      blocked_by_invariant: fields.blocked_by_invariant === undefined ? null : fields.blocked_by_invariant,
+      revoked: !!fields.revoked,
+      revoked_at: fields.revoked ? fields.revoked_at : null,
+      entry_id: fields.entry_id,
+      entry_type: fields.entry_type,
+      clip_id: fields.clip_id,
+      recorded_at: fields.recorded_at,
+      destination: fields.destination === undefined ? null : fields.destination,
+      scope_tier: fields.scope_tier,
+      envelope_sha256: fields.envelope_sha256 === undefined ? null : fields.envelope_sha256,
+      payload_sha256: fields.payload_sha256 === undefined ? null : fields.payload_sha256,
+      exported_bytes: fields.exported_bytes === undefined ? null : fields.exported_bytes,
+      approved_by_user: !!fields.approved_by_user,
+      prev_entry_sha256: prev
+    };
+    if (fields.entry_type === "revocation") {
+      entry.revokes_entry_id = fields.revokes_entry_id;
+      if (fields.revocation_reason) entry.revocation_reason = fields.revocation_reason;
+    }
+    return entry;
+  }
+
+  var state = {
+    trace: null,
+    presetId: "clean",
+    exportChoice: "auto",
+    seq: 1,
+    dirty: false,
+    ledger: [],
+    entryN: 1,
+    sealed: null,
+    keys: null,
+    publicKey: "",
+    signError: "",
+    ticket: 0
+  };
+
+  function $(id) { return document.getElementById(id); }
+
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch];
+    });
+  }
+
+  function nowZ() { return new Date().toISOString().replace(/\.\d{3}Z$/, "Z"); }
+
+  function boot() {
+    renderPresets();
+    $("add-turn").addEventListener("click", function () { addItem({ kind: "turn", role: "user", id: "t_" + (state.seq + 1) }); });
+    $("add-step").addEventListener("click", function () { addItem({ kind: "tool-output", id: "tool_" + (state.seq + 1), tool_kind: "file_read", status: "ok" }); });
+    $("editor-meta").addEventListener("input", onEditor);
+    $("editor-meta").addEventListener("change", onEditor);
+    $("items").addEventListener("input", onEditor);
+    $("items").addEventListener("change", onEditor);
+    $("items").addEventListener("click", onEditorClick);
+    $("editor-meta").addEventListener("click", onEditorClick);
+    $("export-choice").addEventListener("change", function () { state.exportChoice = $("export-choice").value; schedule(); });
+    $("author-id").addEventListener("input", function () { state.trace.author_id = $("author-id").value.trim(); schedule(); });
+    $("license").addEventListener("input", function () { state.trace.license = $("license").value; schedule(); });
+    $("copy-btn").addEventListener("click", onCopy);
+    $("download-btn").addEventListener("click", onDownload);
+    $("approve-btn").addEventListener("click", onApprove);
+    $("block-btn").addEventListener("click", onBlock);
+    $("clear-ledger").addEventListener("click", function () { state.ledger = []; state.entryN = 1; paintLedger(); schedule(); });
+    $("paste-sample").addEventListener("click", function () {
+      $("paste").value = pretty(pasteExample());
+      $("paste-err").textContent = "";
+    });
+    $("paste-apply").addEventListener("click", applyPaste);
+    $("ledger-list").addEventListener("click", onLedgerClick);
+    loadPreset("clean");
+    runSelfCheck();
+  }
+
+  function renderPresets() {
+    $("presets").innerHTML = PRESETS.map(function (preset) {
+      return '<button type="button" class="preset" data-preset="' + preset.id + '" aria-pressed="false">' +
+        '<span class="kicker">' + esc(preset.kicker) + '</span>' +
+        '<strong>' + esc(preset.title) + '</strong>' +
+        '<span class="body">' + esc(preset.body) + '</span></button>';
+    }).join("");
+    $("presets").addEventListener("click", function (event) {
+      var button = event.target.closest("[data-preset]");
+      if (!button) return;
+      loadPreset(button.getAttribute("data-preset"));
+    });
+  }
+
+  function loadPreset(id) {
+    var preset = PRESETS.filter(function (item) { return item.id === id; })[0];
+    state.trace = hydrate(preset.trace);
+    state.presetId = id;
+    state.seq = state.trace.items.length;
+    state.dirty = false;
+    state.exportChoice = "auto";
+    $("export-choice").value = "auto";
+    syncAuthorFields();
+    renderMeta();
+    renderItems();
+    markPreset();
+    schedule();
+  }
+
+  function markPreset() {
+    Array.prototype.forEach.call(document.querySelectorAll("[data-preset]"), function (button) {
+      button.setAttribute("aria-pressed", button.getAttribute("data-preset") === state.presetId ? "true" : "false");
+    });
+  }
+
+  function syncAuthorFields() {
+    $("author-id").value = state.trace.author_id || "github:playground";
+    $("license").value = state.trace.license || "CC-BY-4.0-training-attribution";
+    state.trace.author_id = $("author-id").value.trim();
+    state.trace.license = $("license").value;
+  }
+
+  function renderMeta() {
+    var trace = state.trace;
+    var subject = trace.subject;
+    var kinds = SUBJECT_KINDS.slice();
+    if (kinds.indexOf(subject.kind) < 0) kinds.unshift(subject.kind);
+    $("editor-meta").innerHTML =
+      '<div class="meta">' +
+      field("Clip id", '<input data-act="clip_id" type="text" spellcheck="false" autocapitalize="off" value="' + esc(trace.clip_id) + '">', true) +
+      field("Subject kind", selectHtml("subject-kind", kinds, subject.kind), false) +
+      field("Subject id", '<input data-act="subject-id" type="text" spellcheck="false" value="' + esc(subject.id) + '">', false) +
+      field("Run", selectHtml("run_kind", ["interactive", "routine_wake", "background_run"], trace.run_kind), false) +
+      field("Trigger", selectHtml("trigger", Object.keys(TRIGGERS), trace.trigger), false) +
+      field("Failure tag", '<input data-act="failure_tag" type="text" spellcheck="false" value="' + esc(trace.failure_tag || "") + '">', false) +
+      field("Destination", '<input data-act="destination" type="text" spellcheck="false" value="' + esc(trace.destination || "") + '">', false) +
+      field("Captured", '<input data-act="captured_at" type="text" spellcheck="false" value="' + esc(trace.captured_at) + '">', false) +
+      field("Summary", '<textarea data-act="summary" rows="2" maxlength="2000">' + esc(trace.summary || "") + '</textarea>', true) +
+      '</div>' +
+      '<div id="subject-box"><p class="hint">Subject tier is part of strictest-wins. New items start private.</p>' +
+      tierButtons("subject-tier", subject.tier, "Scope tier for " + subject.kind + " " + subject.id) +
+      '</div>' +
+      '<details class="telemetry"><summary>Drift telemetry and retry counts</summary><div class="telemetry">' +
+      numField("thread_turn_count", "Thread turns", trace.thread_turn_count) +
+      numField("compaction_count", "Compactions", trace.compaction_count) +
+      numField("approx_context_tokens", "Approx tokens", trace.approx_context_tokens) +
+      numField("constraint_age_turns", "Constraint age", trace.constraint_age_turns) +
+      numField("retry_count", "Retries", trace.retry_count) +
+      field("Dropped constraints", '<input data-act="dropped_constraints" type="text" spellcheck="false" value="' + esc((trace.dropped_constraints || []).join(", ")) + '">', true) +
+      '</div></details>';
+  }
+
+  function field(label, control, wide) {
+    return '<label class="field' + (wide ? " wide" : "") + '">' + esc(label) + control + '</label>';
+  }
+  function numField(act, label, value) {
+    return field(label, '<input data-act="' + act + '" type="number" min="0" step="1" value="' + esc(value) + '">', false);
+  }
+  function selectHtml(act, options, value) {
+    return '<select data-act="' + act + '">' + options.map(function (option) {
+      return '<option' + (option === value ? " selected" : "") + '>' + esc(option) + '</option>';
+    }).join("") + '</select>';
+  }
+  function tierButtons(act, current, label, uid) {
+    var uidAttr = uid ? ' data-uid="' + uid + '"' : "";
+    return '<div class="tiers" role="group" aria-label="' + esc(label) + '">' + TIERS.map(function (tier) {
+      return '<button type="button" data-act="' + act + '"' + uidAttr + ' data-tier="' + tier + '" aria-pressed="' + (tier === current ? "true" : "false") + '">' + tier + '</button>';
+    }).join("") + '</div>';
+  }
+
+  function renderItems() {
+    $("items").innerHTML = state.trace.items.map(itemCard).join("");
+  }
+
+  function itemCard(item) {
+    var head = '<header class="item-h"><span class="kind">' + esc(item.kind === "turn" ? "Turn · " + (item.role || "user") : item.kind) + '</span>' +
+      '<label class="chk"><input data-act="include" data-uid="' + item.uid + '" type="checkbox"' + (item.included !== false ? " checked" : "") + '> In clip</label></header>';
+    var id = '<label class="field">Id <input data-act="id" data-uid="' + item.uid + '" type="text" spellcheck="false" value="' + esc(item.id || "") + '"></label>';
+    var extra = "";
+    if (item.kind === "turn") {
+      extra = '<label class="field">Role ' + selectHtml("role", Object.keys(ROLES), item.role || "user").replace("<select ", '<select data-uid="' + item.uid + '" ') + '</label>';
+    } else {
+      extra = '<div class="toolrow wide">' +
+        '<label class="field">Tool kind <input data-act="tool_kind" data-uid="' + item.uid + '" type="text" spellcheck="false" placeholder="' + esc(DEFAULT_TOOL[item.kind] || "tool_call") + '" value="' + esc(item.tool_kind || "") + '"></label>' +
+        '<label class="field">Status <input data-act="status" data-uid="' + item.uid + '" type="text" spellcheck="false" placeholder="ok" value="' + esc(item.status || "") + '"></label>' +
+        '<label class="field">Error class <input data-act="error_class" data-uid="' + item.uid + '" type="text" spellcheck="false" value="' + esc(item.error_class || "") + '"></label>' +
+        '</div>';
+      if (item.kind === "connector-output") {
+        extra += '<label class="field wide">Connector name <input data-act="connector" data-uid="' + item.uid + '" type="text" spellcheck="false" placeholder="vault" value="' + esc(item.connector || "") + '"></label>';
+      }
+      extra += '<p class="hint wide">This text stays on this device. The receipt keeps the tool kind, status, and error class.</p>';
+    }
+    var kindSelect = '<label class="field">Kind <select data-act="kind" data-uid="' + item.uid + '">' + ITEM_KINDS.map(function (kind) {
+      return '<option' + (kind === item.kind ? " selected" : "") + '>' + esc(kind) + '</option>';
+    }).join("") + '</select></label>';
+    var strict = STRICT[item.kind] ? '<p class="hint">Does not inherit a looser thread or routine tier.</p>' : "";
+    return '<article class="item' + (item.included === false ? " out" : "") + '" data-uid="' + item.uid + '">' + head +
+      '<div class="meta">' + kindSelect + id + extra + '</div>' +
+      '<label class="field wide">Content <textarea data-act="content" data-uid="' + item.uid + '" rows="3" spellcheck="false">' + esc(item.content || "") + '</textarea></label>' +
+      tierButtons("tier", item.tier, "Scope tier for " + item.id, item.uid) +
+      '<label class="chk redact"' + (item.tier === "private" ? "" : " hidden") + '><input data-act="redact" data-uid="' + item.uid + '" type="checkbox"' + (item.redact ? " checked" : "") + '> Redact on this client</label>' +
+      '<p class="stub"></p>' + strict +
+      '<button type="button" class="textbtn" data-act="remove" data-uid="' + item.uid + '">Remove</button></article>';
+  }
+
+  function onEditor(event) {
+    var target = event.target;
+    var act = target.getAttribute("data-act");
+    if (!act || act === "tier" || act === "subject-tier" || act === "remove") return;
+    var item = itemByUid(target.getAttribute("data-uid"));
+    if (item) {
+      if (act === "content") item.content = target.value;
+      else if (act === "id") item.id = target.value.trim();
+      else if (act === "include") item.included = target.checked;
+      else if (act === "redact") item.redact = target.checked;
+      else if (act === "role") item.role = target.value;
+      else if (act === "tool_kind") item.tool_kind = target.value.trim();
+      else if (act === "status") item.status = target.value.trim();
+      else if (act === "error_class") item.error_class = target.value.trim();
+      else if (act === "connector") item.connector = target.value.trim();
+      else if (act === "kind") {
+        item.kind = target.value;
+        if (item.kind !== "turn") item.role = item.role || "user";
+        renderItems();
+      }
+    } else {
+      var trace = state.trace;
+      if (act === "clip_id") trace.clip_id = target.value.trim();
+      else if (act === "subject-id") trace.subject.id = target.value.trim();
+      else if (act === "subject-kind") trace.subject.kind = target.value;
+      else if (act === "run_kind") trace.run_kind = target.value;
+      else if (act === "trigger") trace.trigger = target.value;
+      else if (act === "failure_tag") trace.failure_tag = target.value.trim();
+      else if (act === "destination") trace.destination = target.value.trim();
+      else if (act === "captured_at") trace.captured_at = target.value.trim();
+      else if (act === "summary") trace.summary = target.value;
+      else if (act === "dropped_constraints") trace.dropped_constraints = target.value.split(",").map(function (part) { return part.trim(); }).filter(Boolean);
+      else if (act === "thread_turn_count" || act === "compaction_count" || act === "approx_context_tokens" || act === "constraint_age_turns" || act === "retry_count") {
+        trace[act] = target.value === "" ? 0 : Number(target.value);
+      } else return;
+    }
+    state.dirty = true;
+    state.presetId = state.presetId;
+    markPreset();
+    schedule();
+  }
+
+  function onEditorClick(event) {
+    var button = event.target.closest("button");
+    if (!button) return;
+    var act = button.getAttribute("data-act");
+    var item = itemByUid(button.getAttribute("data-uid"));
+    if (act === "tier" && item) {
+      item.tier = button.getAttribute("data-tier");
+      if (item.tier !== "private") item.redact = false;
+      syncCard(item);
+      state.dirty = true;
+      schedule();
+    } else if (act === "subject-tier") {
+      state.trace.subject.tier = button.getAttribute("data-tier");
+      syncSubjectTier();
+      state.dirty = true;
+      schedule();
+    } else if (act === "remove" && item) {
+      state.trace.items = state.trace.items.filter(function (candidate) { return candidate.uid !== item.uid; });
+      state.dirty = true;
+      renderItems();
+      schedule();
+    }
+  }
+
+  function syncCard(item) {
+    var card = document.querySelector('[data-uid="' + item.uid + '"]');
+    if (!card) return;
+    Array.prototype.forEach.call(card.querySelectorAll('[data-act="tier"]'), function (button) {
+      button.setAttribute("aria-pressed", button.getAttribute("data-tier") === item.tier ? "true" : "false");
+    });
+    var redact = card.querySelector(".redact");
+    if (redact) {
+      redact.hidden = item.tier !== "private";
+      var box = redact.querySelector("input");
+      if (box) box.checked = !!item.redact;
+    }
+  }
+
+  function syncSubjectTier() {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-act="subject-tier"]'), function (button) {
+      button.setAttribute("aria-pressed", button.getAttribute("data-tier") === state.trace.subject.tier ? "true" : "false");
+    });
+  }
+
+  function itemByUid(uid) {
+    if (!uid) return null;
+    var found = null;
+    state.trace.items.forEach(function (item) { if (item.uid === uid) found = item; });
+    return found;
+  }
+
+  function addItem(partial) {
+    state.seq += 1;
+    var item = Object.assign({
+      uid: "n" + state.seq,
+      kind: "turn",
+      id: "t_" + state.seq,
+      role: "user",
+      tier: "private",
+      content: "",
+      included: true,
+      redact: false,
+      markers: [],
+      tool_kind: "",
+      status: "ok",
+      error_class: "",
+      connector: ""
+    }, partial, { uid: "n" + state.seq });
+    state.trace.items.push(item);
+    state.dirty = true;
+    renderItems();
+    var area = document.querySelector('[data-uid="' + item.uid + '"] textarea');
+    if (area) area.focus();
+    schedule();
+  }
+
+  function pasteExample() {
+    return {
+      clip_id: "cl_custom_trace",
+      captured_at: "2026-12-21T20:00:00Z",
+      trigger: "user_manual_selection",
+      failure_tag: "tool_error",
+      run_kind: "interactive",
+      summary: "One public turn, pasted into the playground.",
+      destination: "example-provider/clips",
+      subject: { kind: "thread", id: "thread-custom", tier: "clip-shareable" },
+      items: [
+        { kind: "turn", id: "t_1", role: "user", tier: "clip-shareable", content: "Flag this one turn. It quotes no private connector." },
+        { kind: "turn", id: "t_2", role: "assistant", tier: "clip-shareable", content: "Noted. The window is two turns and the tier is clip-shareable." }
+      ]
+    };
+  }
+
+  function applyPaste() {
+    var err = $("paste-err");
+    try {
+      var data = JSON.parse($("paste").value);
+      var trace = traceFromPaste(data);
+      if (trace.items.length > 40) throw new Error("Keep the playground trace to 40 items or fewer.");
+      state.trace = hydrate(trace);
+      state.seq = state.trace.items.length;
+      state.presetId = "";
+      state.dirty = true;
+      state.exportChoice = "auto";
+      $("export-choice").value = "auto";
+      syncAuthorFields();
+      renderMeta();
+      renderItems();
+      markPreset();
+      err.textContent = "";
+      schedule();
+    } catch (error) {
+      err.textContent = error.message || "Could not read that JSON.";
+    }
+  }
+
+  function traceFromPaste(data) {
+    var items = Array.isArray(data) ? data : data.items;
+    if (!Array.isArray(items)) throw new Error("Expected an items array, or a bare array of items.");
+    items.forEach(function (item) {
+      if (!item || typeof item !== "object") throw new Error("Each item must be an object.");
+      if (typeof item.content === "string" && item.content.length > 8000) throw new Error("Item content is limited to 8000 characters here.");
+    });
+    var source = Array.isArray(data) ? {} : data;
+    var subject = source.subject || {};
+    return {
+      clip_id: source.clip_id || "cl_custom_trace",
+      captured_at: source.captured_at || nowZ(),
+      trigger: source.trigger || "user_disengagement_flag",
+      failure_tag: source.failure_tag || "tool_error",
+      run_kind: source.run_kind || "interactive",
+      summary: source.summary || "",
+      destination: source.destination || "example-provider/clips",
+      droppedBase: source.out_of_window_dropped || source.droppedBase || 0,
+      model_id: source.model_id || (source.mechanics && source.mechanics.model_id) || "grok-4",
+      client_version: source.client_version || (source.mechanics && source.mechanics.client_version) || "grok-bot-playground/0.1",
+      retry_count: source.retry_count != null ? source.retry_count : (source.mechanics && source.mechanics.retry_count) || 0,
+      dropped_constraints: source.dropped_constraints || (source.mechanics && source.mechanics.dropped_constraints) || [],
+      thread_turn_count: numberOr((source.mechanics || {}).thread_turn_count, items.filter(function (item) { return item.kind === "turn" || !item.kind; }).length),
+      compaction_count: numberOr((source.mechanics || {}).compaction_count, 0),
+      approx_context_tokens: numberOr((source.mechanics || {}).approx_context_tokens, 0),
+      constraint_age_turns: numberOr((source.mechanics || {}).constraint_age_turns, 0),
+      author_id: source.author_id || "github:playground",
+      license: source.license || "CC-BY-4.0-training-attribution",
+      subject: {
+        kind: subject.kind || "thread",
+        id: subject.id || "thread-custom",
+        tier: subject.tier || source.thread_tier || "private"
+      },
+      items: items.map(function (item, index) {
+        var kind = item.kind || "turn";
+        return {
+          kind: kind,
+          id: item.id || (kind === "turn" ? "t_" + (index + 1) : "tool_" + (index + 1)),
+          role: item.role || "user",
+          tier: item.tier || "private",
+          content: item.content || "",
+          included: item.included !== false,
+          redact: !!item.redact,
+          markers: item.markers || [],
+          connector: item.connector || "",
+          tool_kind: item.tool_kind || "",
+          status: item.status || "ok",
+          error_class: item.error_class || ""
+        };
+      })
+    };
+  }
+
+  function numberOr(value, fallback) { return typeof value === "number" ? value : fallback; }
+
+  function schedule() {
+    var ticket = ++state.ticket;
+    state.sealed = null;
+    var view = evaluate(state.trace, state.exportChoice);
+    paint(view, { hashing: !!view.passed || !!view.awaitingSignature });
+    seal(view, ticket);
+  }
+
+  async function seal(view, ticket) {
+    try {
+      if (view.awaitingSignature) {
+        var provenance = await signProvenance(view);
+        if (ticket !== state.ticket) return;
+        if (!provenance) {
+          view = Object.assign({}, view, {
+            passed: false,
+            awaitingSignature: false,
+            blockedBy: "client-side-redaction",
+            problems: [state.signError || "attributed-open requires client-side provenance"],
+            envelope: null,
+            receipt: null
+          });
+        } else {
+          var finished = attachProvenance(view, provenance);
+          view = Object.assign({}, view, finished, { awaitingSignature: false, passed: true });
+        }
+      }
+      if (!view.receipt) {
+        if (ticket !== state.ticket) return;
+        state.sealed = { view: view };
+        paint(view, { hashing: false });
+        return;
+      }
+      var local = sha256HexSync(view.receipt);
+      var payloadLocal = view.payloadCanonical ? sha256HexSync(view.payloadCanonical) : null;
+      var source = "fallback";
+      if (hasSubtle()) {
+        var remote = await subtleHex(view.receipt);
+        if (ticket !== state.ticket) return;
+        if (remote !== local) return paintMismatch(view);
+        if (payloadLocal) {
+          var remotePayload = await subtleHex(view.payloadCanonical);
+          if (ticket !== state.ticket) return;
+          if (remotePayload !== payloadLocal) return paintMismatch(view);
+        }
+        if (view.envelope && view.envelope.payload_sha256 && view.envelope.payload_sha256 !== payloadLocal) return paintMismatch(view);
+        source = "webcrypto";
+      }
+      if (ticket !== state.ticket) return;
+      state.sealed = { view: view, receipt: view.receipt, hash: local, source: source };
+      paint(view, { hashing: false, source: source, hash: local });
+    } catch (error) {
+      if (ticket !== state.ticket) return;
+      $("banner").hidden = false;
+      $("banner").textContent = error && error.message ? error.message : "The client boundary hit an error.";
+    }
+  }
+
+  function paintMismatch(view) {
+    state.sealed = null;
+    $("banner").hidden = false;
+    $("banner").textContent = "SHA-256 from Web Crypto does not match the embedded fallback. Approval is disabled.";
+    paint(view, { hashing: false, source: "mismatch" });
+  }
+
+  function paint(view, hashState) {
+    paintStatus(view);
+    paintMeter(view);
+    paintFlow(view);
+    paintGate(view);
+    paintSplit(view);
+    paintReceipt(view, hashState || {});
+    paintItemFlags(view);
+    paintPending(view, hashState || {});
+    var showProv = state.exportChoice === "attributed-open" || view.scopeTier === "attributed-open" || view.windowTier === "attributed-open";
+    $("provenance").hidden = !showProv;
+    $("pubkey").textContent = state.publicKey ? "Public key " + state.publicKey : "A signing key is created in this browser the first time a receipt is attributed-open.";
+  }
+
+  function paintMeter(view) {
+    var counts = view.counts;
+    var el = $("window-meter");
+    var over = view.blockedBy === "bounded-window";
+    el.className = "meter" + (over ? " bad" : "");
+    var extra = "";
+    if ((counts.runKind === "interactive" || !counts.runKind) && counts.turns === 0) extra += " · interactive clips need at least 1 turn";
+    if (counts.turns > 6) extra += " · turn window is over the cap";
+    if (counts.steps > 24) extra += " · tool trace is over the cap";
+    el.textContent = counts.runKind + " · " + counts.turns + "/6 turns · " + counts.steps + "/24 tool steps · " + counts.dropped + " outside the window" + extra;
+  }
+
+  function paintStatus(view) {
+    var pill = $("status-pill");
+    var text = $("status-text");
+    pill.className = "pill";
+    if (!view.passed) {
+      pill.classList.add("bad");
+      pill.textContent = "Blocked";
+      text.textContent = (view.blockedBy || "blocked") + " · " + (view.problems[0] || "The clip cannot be packaged.");
+      return;
+    }
+    var tier = view.scopeTier || (view.envelope && view.envelope.scope_tier);
+    pill.classList.add(tier === "mechanics-only" ? "mech" : tier === "clip-shareable" ? "share" : tier === "attributed-open" ? "open" : "ok");
+    pill.textContent = tier || "Passed";
+    text.textContent = narrative(view);
+  }
+
+  function narrative(view) {
+    if (!view.passed) return (view.blockedBy || "blocked") + ". " + (view.problems[0] || "");
+    var tier = view.scopeTier;
+    var active = view.resolved.filter(function (item) { return !item.redacted; });
+    var same = active.length && active.every(function (item) { return item.tier === view.windowTier; });
+    var line;
+    if (view.windowTier === tier && same) line = "Effective tier is " + tier + ". Every subject still in the payload is " + tier + ".";
+    else if (view.windowTier === tier) line = "Effective tier is " + tier + ", set by " + view.strictest.map(subjectLabel).join(", ") + ".";
+    else line = "Window tier is " + view.windowTier + ". Packaging the stricter " + tier + " tier.";
+    var redacted = view.resolved.filter(function (item) { return item.tier === "private" && (item.redacted || tier === "mechanics-only"); });
+    if (redacted.length) line += " " + redacted.length + " private reference" + (redacted.length === 1 ? "" : "s") + " redacted on this client.";
+    if (tier === "mechanics-only") line += " Payload is " + BOUNDARY + ". Drift counts stay on mechanics.";
+    return line;
+  }
+
+  function paintFlow(view) {
+    var stage = 5;
+    if (view.blockedBy === "bounded-window") stage = 2;
+    else if (view.blockedBy === "default-private" || view.blockedBy === "taint-propagation" || view.blockedBy === "no-silent-flips") stage = 3;
+    else if (view.blockedBy === "client-side-redaction") stage = 4;
+    else if (view.passed && state.ledger.some(function (entry) { return entry.entry.entry_type === "export" && entry.entry.clip_id === state.trace.clip_id; })) stage = 6;
+    Array.prototype.forEach.call($("flow").children, function (item) {
+      var n = Number(item.getAttribute("data-step"));
+      item.className = n < stage ? "done" : n === stage ? (view.passed || stage === 6 ? "now" : "bad") : "";
+    });
+  }
+
+  function paintGate(view) {
+    var rows = view.resolved.map(function (item) {
+      var tag = item.redacted ? "redacted" : "in payload";
+      if (view.scopeTier === "mechanics-only" && item.tier === "private") tag = "redacted at the boundary";
+      if (!view.passed && item.tier === "private" && !item.redacted) tag = "taints the clip";
+      else if (view.passed && !item.redacted && item.tier === view.windowTier && view.windowTier === view.scopeTier) tag = "sets " + item.tier;
+      return "<li><span class=\"who\">" + esc(subjectLabel(item)) + "</span><span class=\"tag\">" + esc(item.tier + " · " + tag) + "</span></li>";
+    }).join("");
+    var problems = view.problems.length && !view.passed ? "<p class=\"note\">" + esc(view.problems.join(" ")) + "</p>" : "";
+    var notes = view.notes.length ? "<p class=\"note\">" + esc(view.notes.join(" ")) + "</p>" : "";
+    var taint = view.taint ? "<pre class=\"soft\">" + esc(pretty(view.taint)) + "</pre>" : "";
+    $("gate-detail").innerHTML = problems + notes + "<ul class=\"refs\">" + rows + "</ul>" + taint;
+  }
+
+  function paintSplit(view) {
+    $("mech-view").textContent = pretty(view.mechanics);
+    var payload = view.passed && view.scopeTier === "mechanics-only" ? BOUNDARY : view.payloadPreview;
+    $("pay-view").textContent = typeof payload === "string" ? payload : pretty(payload);
+    if (!view.passed) $("pay-caption").textContent = "Not in a receipt. Private text still in this preview does not leave the browser.";
+    else if (view.scopeTier === "mechanics-only") $("pay-caption").textContent = "The receipt carries this marker and no turn text.";
+    else $("pay-caption").textContent = "Redacted payload. Typed stubs replace connector output and browser state.";
+  }
+
+  function paintReceipt(view, hashState) {
+    var receipt = (state.sealed && state.sealed.receipt) || view.receipt;
+    if (view.awaitingSignature && !receipt) {
+      $("receipt-title").textContent = "Signing the receipt";
+      $("receipt-pre").textContent = "Creating an Ed25519 signature on this client…\n";
+      $("hash-line").textContent = "The receipt hash is computed after the signature is added.";
+      $("hash-digest").textContent = "";
+      $("destination-line").textContent = "Destination " + (state.trace.destination || "(missing)");
+      $("approve-btn").disabled = true;
+      $("block-btn").disabled = true;
+      $("copy-btn").disabled = true;
+      $("download-btn").disabled = true;
+      return;
+    }
+    var blocked = !view.passed || !receipt;
+    $("receipt-title").textContent = blocked ? "Blocked — nothing to upload" : "Pre-upload receipt";
+    if (blocked) {
+      var blockDoc = { blocked_by_invariant: view.blockedBy, problems: view.problems };
+      $("receipt-pre").textContent = pretty(blockDoc) + "\n";
+      $("hash-line").textContent = "No envelope hash. A clip that fails the gate is not packaged.";
+      $("hash-digest").textContent = "";
+      $("destination-line").textContent = "";
+    } else {
+      $("receipt-pre").textContent = receipt;
+      var hash = hashState.hash || (state.sealed && state.sealed.hash) || "";
+      var source = hashState.source === "webcrypto" ? "SHA-256 via Web Crypto" : hashState.source === "fallback" ? "SHA-256 via the embedded fallback" : hashState.source === "mismatch" ? "SHA-256 mismatch" : "SHA-256";
+      var bytes = utf8(receipt).length;
+      $("hash-line").textContent = hash ? source + ". " + bytes + " bytes, including the final newline." : "Hashing the exact receipt bytes.";
+      $("hash-digest").textContent = hash || "";
+      $("destination-line").textContent = "Destination " + (state.trace.destination || "(missing)");
+    }
+    var canApprove = !!(state.sealed && state.sealed.receipt && state.sealed.hash && view.passed && state.trace.destination);
+    $("approve-btn").disabled = !canApprove;
+    $("block-btn").disabled = !!view.passed;
+    $("copy-btn").disabled = false;
+    $("download-btn").disabled = false;
+    $("approve-btn").title = canApprove ? "Append an export entry for these exact bytes." : "The gate has to pass, the hash has to be ready, and a destination is required.";
+    $("block-btn").title = view.passed ? "The gate passed. Decline by not approving." : "Append a blocked entry. Nothing is uploaded.";
+  }
+
+  function paintItemFlags(view) {
+    var taint = {};
+    var sets = {};
+    var held = {};
+    if (!view.passed && (view.blockedBy === "taint-propagation" || view.blockedBy === "default-private")) {
+      view.privateOpen.forEach(function (item) { if (item.uid) taint[item.uid] = 1; });
+    } else if (view.passed) {
+      view.strictest.forEach(function (item) { if (item.uid && item.uid !== "subject") sets[item.uid] = 1; });
+      view.resolved.forEach(function (item) {
+        if (item.uid && item.tier === "private" && (item.redacted || view.scopeTier === "mechanics-only")) held[item.uid] = 1;
+      });
+    }
+    Array.prototype.forEach.call(document.querySelectorAll("#items .item"), function (card) {
+      var item = itemByUid(card.getAttribute("data-uid"));
+      if (!item) return;
+      card.classList.toggle("out", item.included === false);
+      card.classList.toggle("taint", !!taint[item.uid]);
+      card.classList.toggle("sets", !!sets[item.uid] && !taint[item.uid]);
+      card.classList.toggle("held", !!held[item.uid] && !taint[item.uid] && !sets[item.uid]);
+      var stub = card.querySelector(".stub");
+      if (stub) {
+        if (item.tier === "private" && item.redact) {
+          var text = stubFor(item);
+          stub.textContent = text ? "Client stub: " + text : "Set a connector name matching ^[a-z0-9_-]{1,64}$ so the stub can name it.";
+        } else stub.textContent = "";
+      }
+    });
+    var box = $("subject-box");
+    if (box) {
+      var subjectTaint = view.privateOpen.some(function (item) { return item.uid === "subject"; }) && !view.passed;
+      var subjectSets = view.passed && view.strictest.some(function (item) { return item.uid === "subject"; });
+      box.classList.toggle("taint", subjectTaint);
+      box.classList.toggle("sets", subjectSets);
+    }
+  }
+
+  function paintPending(view, hashState) {
+    var last = state.ledger.length ? state.ledger[state.ledger.length - 1] : null;
+    var follow = last ? "after " + last.entry.entry_id : "as the first entry";
+    var line;
+    if (view.passed && hashState.hash) {
+      line = last
+        ? "Next entry is not appended yet. Approving again would add another export after " + last.entry.entry_id + ". Envelope hash " + hashState.hash + "."
+        : "Nothing is appended yet. Approving adds the first export. prev_entry_sha256 is null. Envelope hash " + hashState.hash + ".";
+    } else if (!view.passed) line = "Next entry is not appended yet. Recording a block would add a " + view.blockedBy + " entry " + follow + ". No envelope bytes.";
+    else line = "Hashing the receipt before the next ledger entry can be shown.";
+    $("ledger-pending").innerHTML = "<p class=\"note\">" + esc(line) + "</p>";
+  }
+
+  function paintLedger() {
+    if (!state.ledger.length) {
+      $("ledger-verify").textContent = "No entries yet. The first prev_entry_sha256 is null.";
+      $("ledger-list").innerHTML = "";
+      return;
+    }
+    var intact = verifyChain();
+    $("ledger-verify").textContent = (intact ? "Chain intact" : "Chain broken") + " · " + state.ledger.length + " " + (state.ledger.length === 1 ? "entry" : "entries") + " · " + state.ledger.map(function (row) { return row.entry.entry_id; }).join(" → ");
+    $("ledger-list").innerHTML = state.ledger.map(function (row, index) {
+      var entry = row.entry;
+      var revoke = entry.entry_type === "export" && !entry.revoked ? '<button type="button" class="textbtn" data-revoke="' + index + '">Revoke</button>' : "";
+      return '<article class="ledger-entry"><strong>' + esc(entry.entry_type) + " · " + esc(entry.entry_id) + " · " + esc(entry.scope_tier) + '</strong>' +
+        '<p class="chain">prev ' + esc(entry.prev_entry_sha256 || "null") + '<br>line ' + esc(row.hash) + '</p>' +
+        revoke +
+        '<details><summary>Raw line</summary><pre class="soft">' + esc(row.line) + '</pre></details></article>';
+    }).join("");
+  }
+
+  function verifyChain() {
+    var prev = null, i, row;
+    for (i = 0; i < state.ledger.length; i++) {
+      row = state.ledger[i];
+      if (row.entry.prev_entry_sha256 !== prev) return false;
+      if (sha256HexSync(row.line) !== row.hash) return false;
+      if (row.entry.entry_type === "export" && sha256HexSync(row.entry.exported_bytes) !== row.entry.envelope_sha256) return false;
+      prev = row.hash;
+    }
+    return true;
+  }
+
+  async function onApprove() {
+    var sealed = state.sealed;
+    if (!sealed || !sealed.receipt || !sealed.hash) return;
+    var envelope = sealed.view.envelope;
+    await appendEntry({
+      entry_type: "export",
+      clip_id: envelope.clip_id,
+      recorded_at: nowZ(),
+      destination: state.trace.destination,
+      scope_tier: envelope.scope_tier,
+      envelope_sha256: sealed.hash,
+      payload_sha256: envelope.payload_sha256,
+      exported_bytes: sealed.receipt,
+      approved_by_user: true,
+      blocked_by_invariant: null
+    });
+  }
+
+  async function onBlock() {
+    var view = state.sealed && state.sealed.view;
+    if (!view || view.passed) return;
+    await appendEntry({
+      entry_type: "blocked",
+      clip_id: CLIP_ID.test(state.trace.clip_id || "") ? state.trace.clip_id : "cl_blocked_clip",
+      recorded_at: nowZ(),
+      destination: null,
+      scope_tier: view.windowTier && TIERS.indexOf(view.windowTier) >= 0 ? view.windowTier : "private",
+      envelope_sha256: null,
+      payload_sha256: null,
+      exported_bytes: null,
+      approved_by_user: false,
+      blocked_by_invariant: view.blockedBy
+    });
+  }
+
+  async function onLedgerClick(event) {
+    var button = event.target.closest("[data-revoke]");
+    if (!button) return;
+    var row = state.ledger[Number(button.getAttribute("data-revoke"))];
+    if (!row || row.entry.entry_type !== "export") return;
+    var entry = row.entry;
+    await appendEntry({
+      entry_type: "revocation",
+      clip_id: entry.clip_id,
+      recorded_at: nowZ(),
+      destination: entry.destination,
+      scope_tier: entry.scope_tier,
+      envelope_sha256: entry.envelope_sha256,
+      payload_sha256: entry.payload_sha256,
+      exported_bytes: null,
+      approved_by_user: true,
+      blocked_by_invariant: null,
+      revoked: true,
+      revoked_at: nowZ(),
+      revokes_entry_id: entry.entry_id,
+      revocation_reason: "Revoked from the playground"
+    });
+  }
+
+  async function appendEntry(fields) {
+    if (state.appending) return;
+    state.appending = true;
+    try {
+      var prev = state.ledger.length ? state.ledger[state.ledger.length - 1].hash : null;
+      fields.entry_id = "le_pg_" + String(state.entryN).padStart(4, "0");
+      state.entryN += 1;
+      var entry = ledgerObject(fields, prev);
+      var line = compact(entry);
+      var hash = sha256HexSync(line);
+      if (hasSubtle()) {
+        var remote = await subtleHex(line);
+        if (remote !== hash) {
+          $("banner").hidden = false;
+          $("banner").textContent = "Ledger hash mismatch between Web Crypto and the embedded fallback. The entry was not appended.";
+          return;
+        }
+      }
+      state.ledger.push({ entry: entry, line: line, hash: hash });
+      paintLedger();
+      schedule();
+    } finally {
+      state.appending = false;
+    }
+  }
+
+  function currentJson() {
+    if (state.sealed && state.sealed.receipt) return state.sealed.receipt;
+    var text = $("receipt-pre").textContent;
+    return text.charAt(text.length - 1) === "\n" ? text : text + "\n";
+  }
+
+  async function onCopy() {
+    var text = currentJson();
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+      else throw new Error("clipboard");
+    } catch (error) {
+      var area = document.createElement("textarea");
+      area.value = text;
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+    }
+    $("copy-note").textContent = "Copied the exact JSON, including the final newline.";
+  }
+
+  function onDownload() {
+    var text = currentJson();
+    var name = (state.trace.clip_id || "clipledger") + (state.sealed && state.sealed.receipt ? "-receipt.json" : "-block.json");
+    var link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(link.href); }, 1000);
+    $("copy-note").textContent = "Downloaded " + name + ".";
+  }
+
+  function hasSubtle() {
+    return !!(globalThis.crypto && crypto.subtle && typeof crypto.subtle.digest === "function");
+  }
+
+  async function subtleHex(text) {
+    var buf = await crypto.subtle.digest("SHA-256", utf8(text));
+    return Array.from(new Uint8Array(buf)).map(function (byte) { return byte.toString(16).padStart(2, "0"); }).join("");
+  }
+
+  async function signProvenance(view) {
+    state.signError = "";
+    try {
+      if (!hasSubtle() || typeof crypto.subtle.generateKey !== "function" || typeof crypto.subtle.sign !== "function") {
+        state.signError = "This browser cannot sign Ed25519 here. Package as clip-shareable or mechanics-only.";
+        return null;
+      }
+      if (!state.keys) {
+        state.keys = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+        var raw = new Uint8Array(await crypto.subtle.exportKey("raw", state.keys.publicKey));
+        state.publicKey = "ed25519:" + b64url(raw);
+      }
+      var input = [
+        "clipledger/0.1",
+        view.envelopeBase.clip_id,
+        view.envelopeBase.captured_at,
+        state.trace.author_id,
+        state.trace.license,
+        view.envelopeBase.payload_sha256,
+        view.signedAt
+      ].join("\n");
+      var sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, state.keys.privateKey, utf8(input)));
+      var signature = "ed25519:" + b64url(sig);
+      if (!/^ed25519:[A-Za-z0-9_-]{86}$/.test(signature) || !/^ed25519:[A-Za-z0-9_-]{43}$/.test(state.publicKey)) {
+        state.signError = "The browser key was not a raw Ed25519 key. Package as clip-shareable or mechanics-only.";
+        return null;
+      }
+      return {
+        author_id: state.trace.author_id,
+        license: state.trace.license,
+        signature: signature,
+        public_key: state.publicKey,
+        signed_at: view.signedAt
+      };
+    } catch (error) {
+      state.signError = "This browser cannot sign Ed25519 here. Package as clip-shareable or mechanics-only.";
+      return null;
+    }
+  }
+
+  function b64url(bytes) {
+    var bin = "";
+    bytes.forEach(function (byte) { bin += String.fromCharCode(byte); });
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+
+  async function runSelfCheck() {
+    var local = sha256HexSync(canonical(DRIFT_PAYLOAD));
+    var empty = sha256Fallback(utf8(""));
+    var abc = sha256Fallback(utf8("abc"));
+    var ok = local === DRIFT_HASH && empty === "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" && abc === "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    var via = "embedded fallback";
+    if (ok && hasSubtle()) {
+      var remote = await subtleHex(canonical(DRIFT_PAYLOAD));
+      ok = remote === local;
+      via = ok ? "Web Crypto and the embedded fallback" : "a mismatch";
+    }
+    var node = $("self-check");
+    if (!ok) {
+      $("banner").hidden = false;
+      $("banner").textContent = "Payload hash self-check failed. Receipt hashes are not trustworthy in this browser.";
+      node.textContent = "Self-check failed for examples/drift-clip.json.";
+      return;
+    }
+    node.textContent = "Self-check: examples/drift-clip.json payload hash matches " + via + ".";
+  }
+
+  globalThis.ClipLedgerPlayground = {
+    PRESETS: PRESETS,
+    DRIFT_PAYLOAD: DRIFT_PAYLOAD,
+    DRIFT_HASH: DRIFT_HASH,
+    hydrate: hydrate,
+    evaluate: evaluate,
+    canonical: canonical,
+    pretty: pretty,
+    compact: compact,
+    sha256Fallback: sha256Fallback,
+    sha256HexSync: sha256HexSync,
+    ledgerObject: ledgerObject,
+    attachProvenance: attachProvenance,
+    utf8: utf8,
+    BOUNDARY: BOUNDARY
+  };
+
+  if (typeof document !== "undefined") boot();
+})();
+</script>
+</body>
+</html>

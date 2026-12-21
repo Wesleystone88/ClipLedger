@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Wesleystone88/ClipLedger/raw/main/schemas/ledger-entry.json",
   "title": "ClipLedger Local Ledger Entry",
-  "description": "One line of the client-side append-only audit ledger. Entries are never edited or deleted; a revocation is appended as a new entry. See SPEC.md section 7.",
+  "description": "One line of the client-side append-only audit ledger. Entries are never edited or deleted. Withdrawing a clip from further training appends a revocation tombstone (revokes_entry_id, the same clip_id, revocation_reason, revoked_at) and leaves the earlier export line unchanged. See SPEC.md section 7.",
   "type": "object",
   "required": [
     "spec",
@@ -34,7 +34,7 @@
         "blocked",
         "revocation"
       ],
-      "description": "export: an approved envelope left the client. blocked: packaging was refused by an invariant (nothing left). revocation: the user recorded a revocation/deletion request for a previously exported clip."
+      "description": "export: an approved envelope left the client. blocked: packaging was refused by an invariant (nothing left). revocation: an append-only tombstone that withdraws an earlier export from further training use. It names that receipt (revokes_entry_id) and clip (clip_id), and records revocation_reason and revoked_at. The earlier export line is not modified."
     },
     "clip_id": {
       "type": "string",
@@ -111,9 +111,11 @@
       ]
     },
     "revoked": {
-      "type": "boolean"
+      "type": "boolean",
+      "description": "True only on a revocation tombstone. Export and blocked entries MUST set this to false. Withdrawing a clip appends a new entry and does not change this field on the earlier export."
     },
     "revoked_at": {
+      "description": "RFC 3339 timestamp of the withdrawal. A date-time string on a revocation tombstone; null on export and blocked entries.",
       "oneOf": [
         {
           "type": "string",
@@ -126,12 +128,14 @@
     },
     "revocation_reason": {
       "type": "string",
-      "maxLength": 500
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "Why the user withdrew the target clip from further training. Required on revocation entries."
     },
     "revokes_entry_id": {
       "type": "string",
       "pattern": "^le_[A-Za-z0-9_-]{4,64}$",
-      "description": "For revocation entries, the export entry being revoked."
+      "description": "Target receipt. On a revocation tombstone, the entry_id of an earlier export entry to withdraw. Absent on export and blocked entries."
     },
     "prev_entry_sha256": {
       "description": "SHA-256 of the previous ledger line's exact bytes (hash chain); null for the first entry.",
@@ -186,11 +190,22 @@
       },
       "then": {
         "required": [
-          "revokes_entry_id"
+          "revokes_entry_id",
+          "revocation_reason",
+          "revoked_at"
         ],
         "properties": {
           "revoked": {
             "const": true
+          },
+          "approved_by_user": {
+            "const": true
+          },
+          "revoked_at": {
+            "type": "string"
+          },
+          "exported_bytes": {
+            "type": "null"
           }
         }
       }
@@ -226,6 +241,9 @@
               "clip-shareable",
               "attributed-open"
             ]
+          },
+          "revoked": {
+            "const": false
           }
         }
       }
@@ -247,6 +265,9 @@
         ],
         "properties": {
           "approved_by_user": {
+            "const": false
+          },
+          "revoked": {
             "const": false
           }
         }
