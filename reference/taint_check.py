@@ -8,9 +8,12 @@ scope-policy document (schemas/scope-policy.json). Enforces SPEC sections
   1. default-private — missing, unknown, or unreadable tiers fail closed
   2. no silent flips — a tier is raised only by an explicit user action
   3. taint propagation — a remaining private file, memory, tool output,
-     connector output, or browser state blocks payload upload;
-     strictest-wins across the window. Connector output and browser
-     state stay private unless a user override raises that subject.
+     connector output, browser state, or incorporated subagent /
+     teammate output blocks payload upload; strictest-wins across the
+     window and across handoff chains (bot A -> subagent B -> subagent
+     C). Connector output and browser state stay private unless a user
+     override raises that subject. A mechanics-only hop lowers a
+     clip-shareable parent to mechanics-only. A clean handoff does not.
   4. bounded window — interactive turns_included is 1..6; routine_wake
      and background_run may be 0..6; tool_steps_included is 0..24.
      Triggers stay explicit user actions.
@@ -32,8 +35,26 @@ Candidate JSON::
       ],
       "redacted_ids": ["proofs/lemma.md"],
       "export_tier": "clip-shareable",
-      "tier_changes": []
+      "tier_changes": [],
+      "handoff": [{
+        "source_id": "subagent-b",
+        "source_scope_tier": "clip-shareable",
+        "kind": "subagent",
+        "taint_inherited": true,
+        "delegated_from": {
+          "source_id": "subagent-c",
+          "source_scope_tier": "private",
+          "kind": "subagent",
+          "taint_inherited": true
+        }
+      }]
     }
+
+``handoff`` (or ``delegated_from`` when ``handoff`` is omitted) records
+output the parent turn or clip incorporated from another bot. The same
+object may sit on a reference. ``taint_inherited: false`` does not drop
+a stricter ``source_scope_tier``. Unknown, cyclic, or over-deep hops
+fail closed to private.
 
 ``redacted_ids`` lists subjects removed on the client before this check is
 recomputed. ``tier_changes`` lists proposed tier edits
@@ -42,7 +63,7 @@ migrations, sync, and re-auth may not raise a tier.
 
 Usage: python3 reference/taint_check.py candidate.json
 """
-import json, pathlib, sys
+import json, pathlib, re, sys
 import jsonschema
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -81,6 +102,9 @@ SILENT_ACTORS = {
     "update", "app-update", "app", "migration", "sync",
     "re-auth", "reauth", "re-authentication", "system",
 }
+HANDOFF_KINDS = {"subagent", "teammate"}
+MAX_HANDOFF_DEPTH = 8
+_SOURCE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 
 def evaluate(candidate):
@@ -107,7 +131,8 @@ def evaluate(candidate):
     if export_tier is not None and export_tier not in UPLOADABLE:
         return _block("default-private", [f"export_tier {export_tier!r} cannot be packaged"])
 
-    resolved, upgrades = _resolve_all(policy, references, redacted_ids)
+    resolved, upgrades = _resolve_all(
+        policy, references, redacted_ids, _declared_handoff(candidate))
     if upgrades:
         return _block("no-silent-flips", upgrades, resolved)
 
@@ -218,7 +243,7 @@ def _window_problem(window):
     return None
 
 
-def _resolve_all(policy, references, redacted_ids):
+def _resolve_all(policy, references, redacted_ids, handoff=None):
     subject = policy["subject"]
     items = []
     seen = set()
@@ -239,6 +264,17 @@ def _resolve_all(policy, references, redacted_ids):
         items.append(item)
         if upgrade:
             upgrades.append(upgrade)
+    blobs = []
+    if handoff is not None:
+        blobs.append(handoff)
+    for ref in references:
+        blob = _declared_handoff(ref)
+        if blob is not None:
+            blobs.append(blob)
+    hop_items = []
+    for blob in blobs:
+        hop_items.extend(_handoff_items(blob, redacted_ids))
+    _merge_handoff_items(items, hop_items)
     return items, upgrades
 
 
@@ -356,6 +392,106 @@ def _taint_object(resolved, effective_tier):
         "unresolved_refs": sum(1 for item in private_items if item["untagged"] and not item["redacted"]),
         "effective_tier": effective_tier,
     }
+
+
+def _declared_handoff(mapping):
+    """Handoff record on a candidate or reference, or None when it declares none.
+
+    ``delegated_from`` aliases the whole record only when ``handoff`` is omitted.
+    Nested ``delegated_from`` hops are walked by ``_iter_hops``.
+    """
+    if not isinstance(mapping, dict):
+        return None
+    if "handoff" in mapping:
+        return mapping.get("handoff")
+    if "delegated_from" in mapping:
+        return mapping.get("delegated_from")
+    return None
+
+
+def _handoff_items(blob, redacted_ids):
+    return [_hop_item(hop, redacted_ids) for hop in _iter_hops(blob, 1, set())]
+
+
+def _iter_hops(node, depth, seen):
+    """Yield each hop dict. Malformed, cyclic, and over-deep nodes fail closed."""
+    if depth > MAX_HANDOFF_DEPTH:
+        yield {"source_id": "<handoff-depth>", "_malformed": True}
+        return
+    if isinstance(node, list):
+        for item in node:
+            yield from _iter_hops(item, depth, seen)
+        return
+    if not isinstance(node, dict):
+        yield {"source_id": "<malformed-handoff>", "_malformed": True}
+        return
+    source_id = node.get("source_id")
+    if isinstance(source_id, str) and source_id in seen:
+        yield {"source_id": source_id, "_malformed": True}
+        return
+    if isinstance(source_id, str) and source_id:
+        seen.add(source_id)
+    yield node
+    prior = node.get("delegated_from")
+    if prior is not None:
+        yield from _iter_hops(prior, depth + 1, seen)
+    if isinstance(source_id, str) and source_id in seen:
+        seen.discard(source_id)
+
+
+def _hop_item(hop, redacted_ids):
+    source_id = hop.get("source_id")
+    label = source_id if isinstance(source_id, str) and source_id else "<malformed-handoff>"
+    redacted = label in redacted_ids or f"bot:{label}" in redacted_ids
+    if hop.get("_malformed") or not _well_formed_hop(hop):
+        item = _private_item("bot", label, untagged=True, redacted=redacted)
+        item["source"] = "handoff"
+        return item
+    return {
+        "kind": "bot",
+        "id": source_id,
+        "tier": hop["source_scope_tier"],
+        "untagged": False,
+        "explicit_private": hop["source_scope_tier"] == "private",
+        "redacted": redacted,
+        "source": "handoff",
+        "handoff_kind": hop["kind"],
+    }
+
+
+def _well_formed_hop(hop):
+    source_id = hop.get("source_id")
+    return (
+        isinstance(hop, dict)
+        and hop.get("kind") in HANDOFF_KINDS
+        and isinstance(source_id, str)
+        and _SOURCE_ID.fullmatch(source_id) is not None
+        and hop.get("source_scope_tier") in RANK
+        and isinstance(hop.get("taint_inherited"), bool)
+    )
+
+
+def _merge_handoff_items(items, hop_items):
+    """Fold handoff hops into the reference set. A hop only tightens a tier."""
+    for hop in hop_items:
+        found = next(
+            (item for item in items if item["kind"] == hop["kind"] and item["id"] == hop["id"]),
+            None,
+        )
+        if found is None:
+            items.append(hop)
+            continue
+        if RANK[hop["tier"]] < RANK[found["tier"]]:
+            found["tier"] = hop["tier"]
+            found["source"] = "handoff"
+            found["explicit_private"] = hop["explicit_private"]
+            found["untagged"] = hop["untagged"]
+        elif hop["tier"] == "private" and hop["explicit_private"]:
+            found["explicit_private"] = True
+            found["untagged"] = False
+        elif hop["untagged"] and found["tier"] == "private" and not found["explicit_private"]:
+            found["untagged"] = True
+        found["redacted"] = bool(found["redacted"] and hop["redacted"])
 
 
 def _matching_override(policy, kind, id_, sha):
