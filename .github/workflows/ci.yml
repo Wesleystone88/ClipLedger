@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: pytest, ledger, and schemas
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install "jsonschema[format]" pytest
+
+      - name: Run pytest
+        run: pytest
+
+      - name: Verify the reference ledger
+        run: python3 reference/verify_ledger.py examples/ledger.jsonl
+
+      - name: Validate examples against JSON Schema Draft 2020-12
+        run: python3 scripts/validate_examples.py
