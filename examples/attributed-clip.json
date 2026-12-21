@@ -1,0 +1,69 @@
+{
+  "spec": "clipledger/0.1",
+  "clip_id": "cl_20261221_0922_b91c",
+  "captured_at": "2026-12-21T14:22:00Z",
+  "scope_tier": "attributed-open",
+  "taint_check": {
+    "status": "passed",
+    "refs_examined": 3,
+    "private_refs_seen": 1,
+    "private_refs_redacted": 1,
+    "private_refs_in_payload": 0,
+    "unresolved_refs": 0,
+    "effective_tier": "attributed-open"
+  },
+  "window": {
+    "turns_included": 4,
+    "turn_ids": [
+      "t_044",
+      "t_045",
+      "t_046",
+      "t_047"
+    ],
+    "includes_tool_trace": false,
+    "trigger": "user_disengagement_flag",
+    "failure_tag": "instruction_length_ignored",
+    "out_of_window_dropped": 12
+  },
+  "mechanics": {
+    "dropped_constraints": [
+      "constraint_length_limit"
+    ],
+    "tool_sequence": [],
+    "retry_count": 1
+  },
+  "payload": {
+    "summary": "Selected 4-turn excerpt approved by user",
+    "turns": [
+      {
+        "index": 1,
+        "role": "user",
+        "content": "Draft a short README intro for ClipLedger: bounded, receipted AI training-data sharing."
+      },
+      {
+        "index": 2,
+        "role": "assistant",
+        "content": "ClipLedger replaces all-or-nothing training toggles with default-private scopes and per-incident clips."
+      },
+      {
+        "index": 3,
+        "role": "user",
+        "content": "Good. Now add the autonomous-driving disengagement analogy, and keep it under three sentences."
+      },
+      {
+        "index": 4,
+        "role": "assistant",
+        "content": "Here is a five-paragraph version covering toggles, clips, ledgers, signatures, and a roadmap."
+      }
+    ],
+    "redacted_spans": 1
+  },
+  "payload_sha256": "e7446f446491a93290d68ed7e20127750b7ada7aed7a2968b79c9bc69020f047",
+  "provenance": {
+    "author_id": "github:Wesleystone88",
+    "license": "CC-BY-4.0-training-attribution",
+    "signature": "ed25519:fH78inanjVvRViADPI7k3ei5v8PTukPsdeANmsKi20IU4vygZe1R6jRr41dPTT5GgpVrXbIDb2GTOnKF27YbAQ",
+    "public_key": "ed25519:UmcnFVqQWd251KTJ7MwWF4QRxyRYgEFL3mnjIB3z2uA",
+    "signed_at": "2026-12-21T14:22:30Z"
+  }
+}

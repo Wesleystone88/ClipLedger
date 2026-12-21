@@ -1,0 +1,385 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Wesleystone88/ClipLedger/raw/main/schemas/clip-envelope.json",
+  "title": "ClipLedger Clip Envelope",
+  "description": "The exact JSON object a client shows in the pre-upload receipt preview and, after approval, transmits. It describes one bounded disengagement clip. See SPEC.md sections 4-6.",
+  "type": "object",
+  "required": [
+    "spec",
+    "clip_id",
+    "captured_at",
+    "scope_tier",
+    "taint_check",
+    "window",
+    "mechanics",
+    "payload",
+    "payload_sha256",
+    "provenance"
+  ],
+  "properties": {
+    "spec": {
+      "const": "clipledger/0.1"
+    },
+    "clip_id": {
+      "type": "string",
+      "pattern": "^cl_[A-Za-z0-9_-]{6,64}$",
+      "description": "Unique clip identifier, used in the local ledger and in revocation records."
+    },
+    "captured_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 timestamp of capture."
+    },
+    "scope_tier": {
+      "enum": [
+        "mechanics-only",
+        "clip-shareable",
+        "attributed-open"
+      ],
+      "description": "Effective tier of the clip after taint propagation. 'private' is not permitted: a private clip is never packaged for upload."
+    },
+    "taint_check": {
+      "type": "object",
+      "description": "Result of the client-side boundary taint gate.",
+      "required": [
+        "status",
+        "private_refs_in_payload",
+        "effective_tier"
+      ],
+      "properties": {
+        "status": {
+          "const": "passed"
+        },
+        "refs_examined": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "private_refs_seen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "private_refs_redacted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "private_refs_in_payload": {
+          "const": 0,
+          "description": "MUST be 0 in any envelope that is uploaded (Invariant 3)."
+        },
+        "unresolved_refs": {
+          "const": 0
+        },
+        "effective_tier": {
+          "enum": [
+            "mechanics-only",
+            "clip-shareable",
+            "attributed-open"
+          ],
+          "description": "Tier computed by strictest-wins over all references. The clip may be deliberately downgraded to mechanics-only, never upgraded."
+        }
+      },
+      "additionalProperties": false
+    },
+    "window": {
+      "type": "object",
+      "description": "The bounded clip window. Only explicitly selected turns may be included (Invariant 6).",
+      "required": [
+        "turns_included",
+        "trigger"
+      ],
+      "properties": {
+        "turns_included": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6,
+          "description": "Number of conversation turns in the clip. v0.1 hard cap: 6."
+        },
+        "turn_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "maxItems": 6,
+          "uniqueItems": true
+        },
+        "includes_tool_trace": {
+          "type": "boolean"
+        },
+        "trigger": {
+          "enum": [
+            "user_disengagement_flag",
+            "user_manual_selection",
+            "user_bug_report"
+          ],
+          "description": "Clips are only created by an explicit user action, never automatically."
+        },
+        "failure_tag": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]{1,64}$",
+          "description": "Short machine-readable failure category, e.g. context_drift, tool_error, constraint_dropped."
+        },
+        "out_of_window_dropped": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of context items removed because they fell outside the selected window."
+        }
+      },
+      "additionalProperties": false
+    },
+    "mechanics": {
+      "type": "object",
+      "description": "Failure mechanics separated from user content: structure, tool outcomes, retries, dropped constraints. MUST NOT contain user payload text.",
+      "properties": {
+        "dropped_constraints": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+          },
+          "uniqueItems": true
+        },
+        "tool_sequence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "step",
+              "kind",
+              "status"
+            ],
+            "properties": {
+              "step": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "kind": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,64}$"
+              },
+              "status": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,64}$"
+              },
+              "error_class": {
+                "type": "string",
+                "maxLength": 128
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "retry_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "client_version": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    },
+    "payload": {
+      "description": "User content of the clip. For mechanics-only clips this MUST be the literal redaction marker \"[REDACTED_AT_BOUNDARY]\".",
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "[REDACTED_AT_BOUNDARY]"
+        },
+        {
+          "type": "object",
+          "required": [
+            "turns"
+          ],
+          "properties": {
+            "summary": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "turns": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 6,
+              "items": {
+                "type": "object",
+                "required": [
+                  "index",
+                  "role",
+                  "content"
+                ],
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "role": {
+                    "enum": [
+                      "user",
+                      "assistant",
+                      "tool",
+                      "system"
+                    ]
+                  },
+                  "content": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "redacted_spans": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "payload_sha256": {
+      "description": "Lowercase hex SHA-256 of the RFC 8785 (JCS) canonical serialization of 'payload' when payload is an object; null when payload is redacted.",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "provenance": {
+      "description": "Optional attribution. Required (non-null and signed) for attributed-open clips; MUST be null for mechanics-only clips.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "author_id",
+            "license"
+          ],
+          "properties": {
+            "author_id": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]+:\\S{1,200}$",
+              "description": "Namespaced author identifier, e.g. github:Wesleystone88."
+            },
+            "license": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "signature": {
+              "type": "string",
+              "pattern": "^ed25519:[A-Za-z0-9_-]{86}$",
+              "description": "Ed25519 signature (base64url, no padding) over the signing input defined in SPEC.md section 6.3."
+            },
+            "public_key": {
+              "type": "string",
+              "pattern": "^ed25519:[A-Za-z0-9_-]{43}$",
+              "description": "Raw 32-byte Ed25519 public key, base64url without padding."
+            },
+            "signed_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "dependentRequired": {
+            "signature": [
+              "public_key",
+              "signed_at"
+            ]
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "scope_tier": {
+            "const": "mechanics-only"
+          }
+        },
+        "required": [
+          "scope_tier"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "const": "[REDACTED_AT_BOUNDARY]"
+          },
+          "payload_sha256": {
+            "type": "null"
+          },
+          "provenance": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "scope_tier": {
+            "enum": [
+              "clip-shareable",
+              "attributed-open"
+            ]
+          }
+        },
+        "required": [
+          "scope_tier"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object"
+          },
+          "payload_sha256": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "scope_tier": {
+            "const": "attributed-open"
+          }
+        },
+        "required": [
+          "scope_tier"
+        ]
+      },
+      "then": {
+        "properties": {
+          "provenance": {
+            "type": "object",
+            "required": [
+              "author_id",
+              "license",
+              "signature",
+              "public_key",
+              "signed_at"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Wesleystone88/ClipLedger/raw/main/schemas/ledger-entry.json",
+  "title": "ClipLedger Local Ledger Entry",
+  "description": "One line of the client-side append-only audit ledger. Entries are never edited or deleted; a revocation is appended as a new entry. See SPEC.md section 6.",
+  "type": "object",
+  "required": [
+    "spec",
+    "entry_id",
+    "entry_type",
+    "clip_id",
+    "recorded_at",
+    "destination",
+    "scope_tier",
+    "envelope_sha256",
+    "payload_sha256",
+    "exported_bytes",
+    "approved_by_user",
+    "revoked",
+    "revoked_at",
+    "prev_entry_sha256"
+  ],
+  "properties": {
+    "spec": {
+      "const": "clipledger/0.1"
+    },
+    "entry_id": {
+      "type": "string",
+      "pattern": "^le_[A-Za-z0-9_-]{4,64}$"
+    },
+    "entry_type": {
+      "enum": [
+        "export",
+        "blocked",
+        "revocation"
+      ],
+      "description": "export: an approved envelope left the client. blocked: packaging was refused by an invariant (nothing left). revocation: the user recorded a revocation/deletion request for a previously exported clip."
+    },
+    "clip_id": {
+      "type": "string",
+      "pattern": "^cl_[A-Za-z0-9_-]{6,64}$"
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "destination": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 512,
+      "description": "Where the envelope was sent (provider, endpoint, or recipient label). null for blocked entries."
+    },
+    "scope_tier": {
+      "enum": [
+        "private",
+        "mechanics-only",
+        "clip-shareable",
+        "attributed-open"
+      ]
+    },
+    "envelope_sha256": {
+      "description": "Lowercase hex SHA-256 of the exact envelope bytes shown in the preview (and transmitted, for export entries). null for blocked entries where no envelope was produced.",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "payload_sha256": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "exported_bytes": {
+      "description": "The exact UTF-8 envelope text shown to the user in the receipt preview. null for blocked entries.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "approved_by_user": {
+      "type": "boolean",
+      "description": "True only if the user explicitly approved the previewed bytes."
+    },
+    "blocked_by_invariant": {
+      "description": "For blocked entries, the invariant that refused packaging.",
+      "enum": [
+        "default-private",
+        "no-silent-flips",
+        "taint-propagation",
+        "client-side-redaction",
+        "exact-byte-receipt",
+        "bounded-window",
+        null
+      ]
+    },
+    "revoked": {
+      "type": "boolean"
+    },
+    "revoked_at": {
+      "oneOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "revocation_reason": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "revokes_entry_id": {
+      "type": "string",
+      "pattern": "^le_[A-Za-z0-9_-]{4,64}$",
+      "description": "For revocation entries, the export entry being revoked."
+    },
+    "prev_entry_sha256": {
+      "description": "SHA-256 of the previous ledger line's exact bytes (hash chain); null for the first entry.",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "revoked": {
+            "const": true
+          }
+        },
+        "required": [
+          "revoked"
+        ]
+      },
+      "then": {
+        "properties": {
+          "revoked_at": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "revoked_at": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "entry_type": {
+            "const": "revocation"
+          }
+        },
+        "required": [
+          "entry_type"
+        ]
+      },
+      "then": {
+        "required": [
+          "revokes_entry_id"
+        ],
+        "properties": {
+          "revoked": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "entry_type": {
+            "const": "export"
+          }
+        },
+        "required": [
+          "entry_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "approved_by_user": {
+            "const": true
+          },
+          "destination": {
+            "type": "string"
+          },
+          "envelope_sha256": {
+            "type": "string"
+          },
+          "exported_bytes": {
+            "type": "string"
+          },
+          "scope_tier": {
+            "enum": [
+              "mechanics-only",
+              "clip-shareable",
+              "attributed-open"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "entry_type": {
+            "const": "blocked"
+          }
+        },
+        "required": [
+          "entry_type"
+        ]
+      },
+      "then": {
+        "required": [
+          "blocked_by_invariant"
+        ],
+        "properties": {
+          "approved_by_user": {
+            "const": false
+          }
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}
