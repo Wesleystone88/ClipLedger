@@ -43,7 +43,7 @@ Most AI products give you one switch: share *every* conversation for training, o
 1. **Default-private.** Every workspace, bot, file, thread, connector output, browser state, and routine starts as `private`.
 2. **Bounded clips.** When *you* flag a failure, only a short window is captured. Interactive chats are 1–6 turns. A routine wake or background run may have zero chat turns and at most 24 tool steps. The trigger is still your action. A routine finishing does not package a clip by itself.
 3. **Mechanics separated from payload.** Tool errors, retries, dropped constraints, and context-pressure counts are split from your content and redacted on your device. Private connector and browser references become `[REDACTED_CONNECTOR: <name>]` and `[REDACTED_BROWSER_STATE]`. Optional Ed25519 provenance binds `author_id`, `license`, and `payload_sha256`.
-4. **Exact-byte receipts.** You see the exact bytes that would be sent. They are hashed and written to a local append-only ledger (`clip_id`, timestamp, SHA-256, exported bytes), and revocations are recorded there too.
+4. **Exact-byte receipts.** You see the exact bytes that would be sent. They are hashed and written to a local append-only ledger (`clip_id`, timestamp, SHA-256, exported bytes). Withdrawing a clip from further training appends a revocation tombstone. The tombstone names the earlier receipt (`revokes_entry_id`) and the same `clip_id`, and records `revocation_reason` and `revoked_at`. The earlier line is not edited.
 
 ## Flow
 
@@ -99,7 +99,7 @@ clipledger/
 │   └── ledger.jsonl          # Hash-chained local ledger: one export, one blocked, one revocation
 ├── reference/
 │   ├── clip_demo.py          # One-command loop: flag, taint, redact, receipt, ledger, verify
-│   ├── verify_ledger.py      # Verifies ledger schema, hash chain, and exported-bytes hashes
+│   ├── verify_ledger.py      # Verifies schema, hash chain, revocation targets, and active receipts
 │   ├── taint_check.py        # Boundary taint gate: default-private, strictest-wins, window caps
 │   └── redactor.py           # Client-side mechanics/payload split, typed stubs, canonical hash
 ├── scripts/
@@ -109,6 +109,8 @@ clipledger/
 ```
 
 `examples/scope-policy.json` is a private workspace. Slack, the open browser tab, and a routine stay private. One thread is raised to `clip-shareable` by an explicit user override. `reference/taint_check.py` evaluates a candidate window against a policy like that one. Untagged subjects stay private, a private reference blocks payload upload, tiers are never raised silently, interactive windows are 1–6 turns, routine and background windows may be 0 turns, and tool traces cap at 24 steps. `reference/redactor.py` splits mechanics from payload on the client and emits a schema-valid envelope. Mechanics-only exports keep the context-pressure counts and replace the payload with `[REDACTED_AT_BOUNDARY]`. Shareable exports hash the canonical payload and leave typed stubs where connector or browser content was removed.
+
+`examples/ledger.jsonl` is the revocation example: one export (`le_0001`), one blocked entry (`le_0002`), and one tombstone (`le_0003`). The tombstone's `revokes_entry_id` is `le_0001`, its `clip_id` matches that export, `revocation_reason` is `Changed my mind`, and `revoked_at` is the withdrawal time. Line 1 still has `revoked: false`. `reference/verify_ledger.py` checks the hash chain across all three lines, rejects a target that is missing, later, not an export, or already revoked, and prints the active, revoked, and blocked sets. `--summary` lists the entry ids. For this file the active set is empty and the revoked receipt is `le_0001`. A ledger that has no tombstone still verifies: every export stays active.
 
 ## Open questions for v0.2
 

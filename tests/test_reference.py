@@ -135,10 +135,107 @@ def test_schemas_and_example_clips_validate():
     scope.validate(_load("examples/scope-policy.json"))
 
 
+def _chain(entries):
+    """JSONL bytes whose prev_entry_sha256 links form a valid chain."""
+    prev = None
+    raws = []
+    for entry in entries:
+        body = dict(entry)
+        body["prev_entry_sha256"] = prev
+        raw = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
+        raws.append(raw)
+        prev = hashlib.sha256(raw).hexdigest()
+    return b"\n".join(raws) + b"\n"
+
+
+def _export(entry_id, clip_id, *, recorded_at="2026-12-21T16:06:10Z"):
+    exported = f"envelope-{entry_id}"
+    return {
+        "spec": "clipledger/0.1",
+        "entry_id": entry_id,
+        "entry_type": "export",
+        "clip_id": clip_id,
+        "recorded_at": recorded_at,
+        "destination": "example-provider/clips",
+        "scope_tier": "mechanics-only",
+        "envelope_sha256": hashlib.sha256(exported.encode()).hexdigest(),
+        "payload_sha256": None,
+        "exported_bytes": exported,
+        "approved_by_user": True,
+        "blocked_by_invariant": None,
+        "revoked": False,
+        "revoked_at": None,
+    }
+
+
+def _blocked(entry_id, clip_id):
+    return {
+        "spec": "clipledger/0.1",
+        "entry_id": entry_id,
+        "entry_type": "blocked",
+        "clip_id": clip_id,
+        "recorded_at": "2026-12-21T16:31:00Z",
+        "destination": None,
+        "scope_tier": "private",
+        "envelope_sha256": None,
+        "payload_sha256": None,
+        "exported_bytes": None,
+        "approved_by_user": False,
+        "blocked_by_invariant": "taint-propagation",
+        "revoked": False,
+        "revoked_at": None,
+    }
+
+
+def _revocation(entry_id, target_id, clip_id, *, reason="Withdraw this clip from training", recorded_at="2026-12-21T17:00:00Z"):
+    return {
+        "spec": "clipledger/0.1",
+        "entry_id": entry_id,
+        "entry_type": "revocation",
+        "clip_id": clip_id,
+        "recorded_at": recorded_at,
+        "destination": "example-provider/clips",
+        "scope_tier": "mechanics-only",
+        "envelope_sha256": None,
+        "payload_sha256": None,
+        "exported_bytes": None,
+        "approved_by_user": True,
+        "blocked_by_invariant": None,
+        "revoked": True,
+        "revoked_at": recorded_at,
+        "revocation_reason": reason,
+        "revokes_entry_id": target_id,
+    }
+
+
+def _write_chain(path, entries):
+    path.write_bytes(_chain(entries))
+
+
 def test_verify_ledger_accepts_example():
-    count, problems = verify_ledger.verify(ROOT / "examples" / "ledger.jsonl")
+    result = verify_ledger.verify(ROOT / "examples" / "ledger.jsonl")
+    count, problems = result
     assert problems == []
     assert count == 3
+    assert result.active == ()
+    assert result.revoked == ("le_0001",)
+    assert result.blocked == ("le_0002",)
+    lines = (ROOT / "examples" / "ledger.jsonl").read_bytes().splitlines()
+    export, blocked, tombstone = [json.loads(line) for line in lines]
+    assert export["entry_type"] == "export"
+    assert export["revoked"] is False
+    assert export["revoked_at"] is None
+    assert blocked["entry_type"] == "blocked"
+    assert tombstone["entry_type"] == "revocation"
+    assert tombstone["revokes_entry_id"] == export["entry_id"]
+    assert tombstone["clip_id"] == export["clip_id"]
+    assert tombstone["revocation_reason"] == "Changed my mind"
+    assert tombstone["revoked"] is True
+    assert tombstone["revoked_at"] == "2026-12-21T17:00:00Z"
+    assert tombstone["recorded_at"] == "2026-12-21T17:00:00Z"
+    assert tombstone["exported_bytes"] is None
+    assert blocked["prev_entry_sha256"] == hashlib.sha256(lines[0]).hexdigest()
+    assert tombstone["prev_entry_sha256"] == hashlib.sha256(lines[1]).hexdigest()
 
 
 def test_verify_ledger_cli():
@@ -148,6 +245,182 @@ def test_verify_ledger_cli():
     )
     assert proc.returncode == 0
     assert "3 entries OK" in proc.stdout
+    assert "receipts: 0 active, 1 revoked, 1 blocked" in proc.stdout
+
+
+def test_verify_ledger_summary_lists_entry_ids():
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "reference" / "verify_ledger.py"),
+            "--summary",
+            str(ROOT / "examples" / "ledger.jsonl"),
+        ],
+        check=False, capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "active: (none)" in proc.stdout
+    assert "revoked: le_0001" in proc.stdout
+    assert "blocked: le_0002" in proc.stdout
+
+
+def test_revocation_schema_requires_target_reason_and_timestamp():
+    ledger = _validator(_load("schemas/ledger-entry.json"))
+    lines = (ROOT / "examples" / "ledger.jsonl").read_text().splitlines()
+    tombstone = json.loads(lines[2])
+    ledger.validate(tombstone)
+    export = json.loads(lines[0])
+    ledger.validate(export)
+
+    missing_reason = dict(tombstone)
+    missing_reason.pop("revocation_reason")
+    with pytest.raises(jsonschema.ValidationError):
+        ledger.validate(missing_reason)
+
+    empty_reason = dict(tombstone)
+    empty_reason["revocation_reason"] = ""
+    with pytest.raises(jsonschema.ValidationError):
+        ledger.validate(empty_reason)
+
+    missing_target = dict(tombstone)
+    missing_target.pop("revokes_entry_id")
+    with pytest.raises(jsonschema.ValidationError):
+        ledger.validate(missing_target)
+
+    flipped = dict(export)
+    flipped["revoked"] = True
+    flipped["revoked_at"] = "2026-12-21T17:00:00Z"
+    with pytest.raises(jsonschema.ValidationError):
+        ledger.validate(flipped)
+
+
+def test_valid_revocation_keeps_the_chain_and_the_other_receipt_active(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    _write_chain(path, [
+        _export("le_exp1", "cl_clip01"),
+        _export("le_exp2", "cl_clip02", recorded_at="2026-12-21T16:10:00Z"),
+        _revocation("le_rev1", "le_exp1", "cl_clip01"),
+    ])
+    lines = path.read_bytes().splitlines()
+    parsed = [json.loads(line) for line in lines]
+    assert parsed[0]["revoked"] is False
+    assert parsed[0]["entry_type"] == "export"
+    assert parsed[1]["prev_entry_sha256"] == hashlib.sha256(lines[0]).hexdigest()
+    assert parsed[2]["prev_entry_sha256"] == hashlib.sha256(lines[1]).hexdigest()
+    assert parsed[2]["revokes_entry_id"] == "le_exp1"
+    assert parsed[2]["clip_id"] == "cl_clip01"
+    result = verify_ledger.verify(path)
+    count, problems = result
+    assert problems == []
+    assert count == 3
+    assert result.active == ("le_exp2",)
+    assert result.revoked == ("le_exp1",)
+    assert result.blocked == ()
+
+
+def test_revocation_of_one_receipt_leaves_another_of_the_same_clip_active(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    _write_chain(path, [
+        _export("le_exp1", "cl_sameclip"),
+        _export("le_exp2", "cl_sameclip", recorded_at="2026-12-21T16:10:00Z"),
+        _revocation("le_rev1", "le_exp1", "cl_sameclip"),
+    ])
+    result = verify_ledger.verify(path)
+    assert result.problems == []
+    assert result.active == ("le_exp2",)
+    assert result.revoked == ("le_exp1",)
+
+
+def test_ledger_without_a_tombstone_keeps_every_export_active(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    _write_chain(path, [
+        _export("le_exp1", "cl_clip01"),
+        _blocked("le_block1", "cl_clip02"),
+    ])
+    result = verify_ledger.verify(path)
+    assert result.problems == []
+    assert result.active == ("le_exp1",)
+    assert result.revoked == ()
+    assert result.blocked == ("le_block1",)
+
+
+def test_revocation_rejects_an_unknown_target(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    _write_chain(path, [
+        _export("le_exp1", "cl_clip01"),
+        _revocation("le_rev1", "le_missing", "cl_clip01"),
+    ])
+    result = verify_ledger.verify(path)
+    assert any("unknown export le_missing" in problem for problem in result.problems)
+    assert result.active == ("le_exp1",)
+    assert result.revoked == ()
+
+
+def test_revocation_rejects_a_later_target(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    _write_chain(path, [
+        _revocation("le_rev1", "le_exp1", "cl_clip01"),
+        _export("le_exp1", "cl_clip01", recorded_at="2026-12-21T18:00:00Z"),
+    ])
+    result = verify_ledger.verify(path)
+    assert any("later export le_exp1" in problem for problem in result.problems)
+    assert result.active == ("le_exp1",)
+    assert result.revoked == ()
+
+
+def test_revocation_rejects_a_blocked_target(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    _write_chain(path, [
+        _blocked("le_block1", "cl_clip01"),
+        _revocation("le_rev1", "le_block1", "cl_clip01"),
+    ])
+    result = verify_ledger.verify(path)
+    assert any("revokes le_block1, which is not an export" in problem for problem in result.problems)
+    assert result.revoked == ()
+    assert result.blocked == ("le_block1",)
+    assert result.active == ()
+
+
+def test_revocation_rejects_a_double_revocation(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    _write_chain(path, [
+        _export("le_exp1", "cl_clip01"),
+        _revocation("le_rev1", "le_exp1", "cl_clip01"),
+        _revocation("le_rev2", "le_exp1", "cl_clip01", recorded_at="2026-12-21T18:00:00Z"),
+    ])
+    result = verify_ledger.verify(path)
+    assert any("double revocation of le_exp1" in problem for problem in result.problems)
+    assert result.active == ()
+    assert result.revoked == ("le_exp1",)
+
+
+def test_revocation_rejects_a_clip_id_that_does_not_match_the_receipt(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    _write_chain(path, [
+        _export("le_exp1", "cl_clip01"),
+        _revocation("le_rev1", "le_exp1", "cl_other1"),
+    ])
+    result = verify_ledger.verify(path)
+    assert any("clip_id does not match revoked export le_exp1" in problem for problem in result.problems)
+    assert result.active == ("le_exp1",)
+    assert result.revoked == ()
+
+
+def test_editing_a_revocation_tombstone_breaks_the_hash_chain(tmp_path):
+    raws = _chain([
+        _export("le_exp1", "cl_clip01"),
+        _revocation("le_rev1", "le_exp1", "cl_clip01"),
+        _export("le_exp2", "cl_clip02", recorded_at="2026-12-21T18:00:00Z"),
+    ]).splitlines()
+    tampered = raws[1].replace(
+        b"Withdraw this clip from training",
+        b"Withdraw this clip from fine-tune",
+    )
+    assert tampered != raws[1]
+    path = tmp_path / "ledger.jsonl"
+    path.write_bytes(b"\n".join([raws[0], tampered, raws[2]]) + b"\n")
+    result = verify_ledger.verify(path)
+    assert any("line 3: hash chain broken" in problem for problem in result.problems)
 
 
 def test_verify_ledger_fails_when_line_is_tampered(tmp_path):
