@@ -34,6 +34,10 @@ python3 reference/redactor.py candidate.json
 
 The candidate carries a `scope-policy` object, the clip `window`, and the referenced subjects. When the gate passes, `taint_check.py` prints the envelope's `taint_check` object. `redactor.py` prints the full envelope.
 
+## Playground
+
+[`docs/index.html`](docs/index.html) is a single-file playground for `clipledger/0.1`. Open it in a browser, or publish the `docs/` folder with GitHub Pages (a `.nojekyll` file is included so Pages serves the page as-is). Load a Grok Bot trace, set the scope tier on a turn or a tool step, and watch strictest-wins taint, the mechanics/payload split, the pre-upload receipt, and a SHA-256 hash chain. The page has no build step and does not upload the clip.
+
 ## The problem
 
 Most AI products give you one switch: share *every* conversation for training, or share nothing. That fails when the useful report is a tool failure or context drift, and the cost of sending it would be unpublished work, someone else's Slack thread, or a logged-in browser tab.
@@ -91,6 +95,8 @@ clipledger/
 │   ├── scope-policy.json     # Workspace/file/thread/connector tier policy (JSON Schema 2020-12)
 │   ├── clip-envelope.json    # Bounded disengagement clip envelope (JSON Schema 2020-12)
 │   └── ledger-entry.json     # Local append-only receipt entry (JSON Schema 2020-12)
+├── docs/
+│   └── index.html            # Browser playground for GitHub Pages
 ├── examples/
 │   ├── scope-policy.json     # Default-private workspace, connector/browser subjects, one user override
 │   ├── mechanics-only.json   # Redacted mechanics-only bug-report clip
