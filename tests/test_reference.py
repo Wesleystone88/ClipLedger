@@ -475,6 +475,7 @@ def test_redactor_attributed_open_envelope_is_schema_valid():
         "signature": "ed25519:" + ("A" * 86),
         "public_key": "ed25519:" + ("B" * 43),
         "signed_at": "2026-12-21T16:06:00Z",
+        "key_id": "ab" * 32,
     }
     envelope = redactor.redact(_clip(
         scope_tier="attributed-open",
