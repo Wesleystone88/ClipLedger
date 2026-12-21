@@ -7,9 +7,13 @@ scope-policy document (schemas/scope-policy.json). Enforces SPEC sections
 
   1. default-private — missing, unknown, or unreadable tiers fail closed
   2. no silent flips — a tier is raised only by an explicit user action
-  3. taint propagation — a remaining private file, memory, or tool output
-     blocks payload upload; strictest-wins across the window
-  4. bounded window — turns_included is between 1 and 6
+  3. taint propagation — a remaining private file, memory, tool output,
+     connector output, or browser state blocks payload upload;
+     strictest-wins across the window. Connector output and browser
+     state stay private unless a user override raises that subject.
+  4. bounded window — interactive turns_included is 1..6; routine_wake
+     and background_run may be 0..6; tool_steps_included is 0..24.
+     Triggers stay explicit user actions.
 
 On success ``taint_check`` matches the object in schemas/clip-envelope.json
 (status passed, private_refs_in_payload 0). On failure ``taint_check`` is
@@ -51,14 +55,28 @@ UPLOADABLE = TIERS[1:]
 SUBJECT_KINDS = {
     "workspace", "bot", "repo", "directory", "file",
     "thread", "turn", "memory", "tool-output", "prompt-file",
+    "connector-output", "browser-state", "routine",
 }
 CONTAINS = {
-    "workspace": {"bot", "repo", "directory", "file", "thread", "turn", "memory", "tool-output", "prompt-file"},
-    "bot": {"thread", "turn", "memory", "tool-output"},
+    "workspace": {
+        "bot", "repo", "directory", "file", "thread", "turn", "memory",
+        "tool-output", "prompt-file", "connector-output", "browser-state", "routine",
+    },
+    "bot": {
+        "thread", "turn", "memory", "tool-output",
+        "connector-output", "browser-state", "routine",
+    },
     "repo": {"directory", "file", "prompt-file"},
     "directory": {"directory", "file", "prompt-file"},
-    "thread": {"turn", "tool-output"},
+    "thread": {"turn", "tool-output", "connector-output", "browser-state"},
 }
+# Third-party data. A shareable parent must not inherit onto these.
+STRICT_PRIVATE_KINDS = {"connector-output", "browser-state"}
+RUN_KINDS = ("interactive", "routine_wake", "background_run")
+AGENTIC_RUNS = {"routine_wake", "background_run"}
+TRIGGERS = ("user_disengagement_flag", "user_manual_selection", "user_bug_report")
+MAX_TURNS = 6
+MAX_TOOL_STEPS = 24
 SILENT_ACTORS = {
     "update", "app-update", "app", "migration", "sync",
     "re-auth", "reauth", "re-authentication", "system",
@@ -167,9 +185,27 @@ def _change_problems(changes):
 
 
 def _window_problem(window):
+    if "run_kind" in window and window.get("run_kind") not in RUN_KINDS:
+        return f"window.run_kind {window.get('run_kind')!r} is not a known run kind"
+    run_kind = window.get("run_kind") or "interactive"
     turns = window.get("turns_included")
-    if isinstance(turns, bool) or not isinstance(turns, int) or not 1 <= turns <= 6:
-        return f"window.turns_included must be between 1 and 6, got {turns!r}"
+    floor = 0 if run_kind in AGENTIC_RUNS else 1
+    if isinstance(turns, bool) or not isinstance(turns, int) or not floor <= turns <= MAX_TURNS:
+        if run_kind in AGENTIC_RUNS:
+            return (
+                f"window.turns_included must be between 0 and {MAX_TURNS} "
+                f"for {run_kind}, got {turns!r}"
+            )
+        return f"window.turns_included must be between 1 and {MAX_TURNS}, got {turns!r}"
+    if "tool_steps_included" in window:
+        steps = window.get("tool_steps_included")
+        if isinstance(steps, bool) or not isinstance(steps, int) or not 0 <= steps <= MAX_TOOL_STEPS:
+            return (
+                f"window.tool_steps_included must be between 0 and {MAX_TOOL_STEPS}, "
+                f"got {steps!r}"
+            )
+    if window.get("trigger") not in TRIGGERS:
+        return "window.trigger must be an explicit user action"
     turn_ids = window.get("turn_ids")
     if turn_ids is not None:
         if (
@@ -178,7 +214,7 @@ def _window_problem(window):
             or len(set(turn_ids)) != len(turn_ids)
             or any(not isinstance(item, str) or not item for item in turn_ids)
         ):
-            return "window.turn_ids must be turns_included unique non-empty ids (max 6)"
+            return f"window.turn_ids must be {turns} unique non-empty ids (max {MAX_TURNS})"
     return None
 
 
@@ -225,8 +261,12 @@ def _resolve_one(policy, ref, redacted_ids):
         tier = policy.get("tier")
         source = "policy"
     elif policy.get("inherit") and _contained(parent, kind, id_):
-        tier = policy.get("tier")
-        source = "inherit"
+        if kind in STRICT_PRIVATE_KINDS:
+            tier = "private"
+            source = "strict-default"
+        else:
+            tier = policy.get("tier")
+            source = "inherit"
     elif claimed == "private":
         tier = "private"
         source = "claim"

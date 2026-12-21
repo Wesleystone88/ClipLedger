@@ -1,0 +1,69 @@
+{
+  "spec": "clipledger/0.1",
+  "policy_id": "sp_ws_personal",
+  "subject": {
+    "kind": "workspace",
+    "id": "ws_personal"
+  },
+  "tier": "private",
+  "default_tier": "private",
+  "taint_policy": {
+    "combine": "strictest-wins",
+    "private_ref_action": "redact-then-reevaluate",
+    "unresolved_ref_tier": "private",
+    "tier_order": [
+      "private",
+      "mechanics-only",
+      "clip-shareable",
+      "attributed-open"
+    ]
+  },
+  "inherit": true,
+  "overrides": [
+    {
+      "subject": {
+        "kind": "connector-output",
+        "id": "slack"
+      },
+      "tier": "private",
+      "set_by": "user",
+      "set_at": "2026-12-21T15:00:00Z",
+      "previous_tier": "private",
+      "reason": "Slack messages are often other people's private text, not only the user's."
+    },
+    {
+      "subject": {
+        "kind": "browser-state",
+        "id": "active-tab"
+      },
+      "tier": "private",
+      "set_by": "user",
+      "set_at": "2026-12-21T15:01:00Z",
+      "previous_tier": "private",
+      "reason": "Open tabs frequently hold third-party pages the user is logged into."
+    },
+    {
+      "subject": {
+        "kind": "routine",
+        "id": "weekly-digest"
+      },
+      "tier": "private",
+      "set_by": "user",
+      "set_at": "2026-12-21T15:02:00Z",
+      "previous_tier": "private",
+      "reason": "A routine waking is not consent to export what it read."
+    },
+    {
+      "subject": {
+        "kind": "thread",
+        "id": "thread-clipledger-readme"
+      },
+      "tier": "clip-shareable",
+      "set_by": "user",
+      "set_at": "2026-12-21T15:10:00Z",
+      "previous_tier": "private",
+      "reason": "User opted this one thread in for bounded bug reports."
+    }
+  ],
+  "updated_at": "2026-12-21T15:10:00Z"
+}

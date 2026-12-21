@@ -82,7 +82,7 @@
     },
     "window": {
       "type": "object",
-      "description": "The bounded clip window. Only explicitly selected turns may be included (Invariant 6).",
+      "description": "The bounded clip window. Only an explicitly selected chat window or agentic tool trace may be included (Invariant 6).",
       "required": [
         "turns_included",
         "trigger"
@@ -90,9 +90,9 @@
       "properties": {
         "turns_included": {
           "type": "integer",
-          "minimum": 1,
+          "minimum": 0,
           "maximum": 6,
-          "description": "Number of conversation turns in the clip. v0.1 hard cap: 6."
+          "description": "Chat turns in the clip. Interactive windows are 1..6. routine_wake and background_run may be 0..6. Hard cap: 6."
         },
         "turn_ids": {
           "type": "array",
@@ -100,12 +100,27 @@
             "type": "string",
             "minLength": 1
           },
-          "minItems": 1,
+          "minItems": 0,
           "maxItems": 6,
-          "uniqueItems": true
+          "uniqueItems": true,
+          "description": "Ids of the included turns. Empty or omitted when turns_included is 0."
         },
         "includes_tool_trace": {
           "type": "boolean"
+        },
+        "run_kind": {
+          "enum": [
+            "interactive",
+            "routine_wake",
+            "background_run"
+          ],
+          "description": "The run that was flagged. Omitted means interactive. routine_wake and background_run may include zero chat turns. This is not a trigger: packaging still requires an explicit user action."
+        },
+        "tool_steps_included": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 24,
+          "description": "Tool steps included from the flagged run. Hard cap 24, separate from the 6-turn chat cap."
         },
         "trigger": {
           "enum": [
@@ -113,7 +128,7 @@
             "user_manual_selection",
             "user_bug_report"
           ],
-          "description": "Clips are only created by an explicit user action, never automatically."
+          "description": "Clips are only created by an explicit user action, never automatically, including when a routine wakes or a background run finishes."
         },
         "failure_tag": {
           "type": "string",
@@ -126,11 +141,65 @@
           "description": "Count of context items removed because they fell outside the selected window."
         }
       },
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "properties": {
+                "run_kind": {
+                  "enum": [
+                    "routine_wake",
+                    "background_run"
+                  ]
+                }
+              },
+              "required": [
+                "run_kind"
+              ]
+            }
+          },
+          "then": {
+            "properties": {
+              "turns_included": {
+                "minimum": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "turns_included": {
+                "const": 0
+              }
+            },
+            "required": [
+              "turns_included"
+            ]
+          },
+          "then": {
+            "properties": {
+              "run_kind": {
+                "enum": [
+                  "routine_wake",
+                  "background_run"
+                ]
+              },
+              "turn_ids": {
+                "maxItems": 0
+              }
+            },
+            "required": [
+              "run_kind"
+            ]
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "mechanics": {
       "type": "object",
-      "description": "Failure mechanics separated from user content: structure, tool outcomes, retries, dropped constraints. MUST NOT contain user payload text.",
+      "description": "Failure mechanics separated from user content: structure, tool outcomes, retries, dropped constraints, and zero-payload context-pressure counts. MUST NOT contain user payload text.",
       "properties": {
         "dropped_constraints": {
           "type": "array",
@@ -181,6 +250,26 @@
         "client_version": {
           "type": "string",
           "maxLength": 64
+        },
+        "thread_turn_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Turns in the thread at capture, including turns left outside the window. A count, never transcript text."
+        },
+        "compaction_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many times context was compacted or summarized before capture."
+        },
+        "approx_context_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Approximate context size in tokens at capture. An integer estimate, not the text."
+        },
+        "constraint_age_turns": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many turns ago a dropped constraint was stated. When several were dropped, the age of the oldest. A count, never constraint text."
         }
       },
       "additionalProperties": false
@@ -204,7 +293,8 @@
             },
             "turns": {
               "type": "array",
-              "minItems": 1,
+              "description": "Selected turns. Empty only when window.turns_included is 0 (routine_wake or background_run).",
+              "minItems": 0,
               "maxItems": 6,
               "items": {
                 "type": "object",
@@ -375,6 +465,48 @@
               "signature",
               "public_key",
               "signed_at"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "scope_tier": {
+            "enum": [
+              "clip-shareable",
+              "attributed-open"
+            ]
+          },
+          "window": {
+            "type": "object",
+            "properties": {
+              "turns_included": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "turns_included"
+            ]
+          }
+        },
+        "required": [
+          "scope_tier",
+          "window"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "turns": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "turns"
             ]
           }
         }

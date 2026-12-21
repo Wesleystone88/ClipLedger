@@ -7,10 +7,14 @@ schemas/clip-envelope.json:
 
   - ``mechanics-only``, including a tainted window the user elects to
     export that way: ``payload`` is exactly ``"[REDACTED_AT_BOUNDARY]"``,
-    ``payload_sha256`` is null, and ``provenance`` is null
+    ``payload_sha256`` is null, and ``provenance`` is null. Context-pressure
+    counts on ``mechanics`` (thread_turn_count, compaction_count,
+    approx_context_tokens, constraint_age_turns) are preserved.
   - ``clip-shareable`` and ``attributed-open``: requested spans and private
     references are removed, then ``payload_sha256`` is the SHA-256 of the
-    RFC 8785 canonical JSON of ``payload``
+    RFC 8785 canonical JSON of ``payload``. A private connector output is
+    replaced with ``[REDACTED_CONNECTOR: <name>]`` and browser state with
+    ``[REDACTED_BROWSER_STATE]``.
 
 The redactor runs the taint gate on what remains and refuses to emit an
 envelope when that gate does not pass. It does not contact the network.
@@ -23,7 +27,7 @@ and the same ``policy`` / ``references`` object ``taint_check.py`` reads.
 
 Usage: python3 reference/redactor.py candidate.json
 """
-import hashlib, json, pathlib, sys
+import hashlib, json, pathlib, re, sys
 import jsonschema
 
 import taint_check
@@ -35,11 +39,19 @@ _ENVELOPE_VALIDATOR = jsonschema.Draft202012Validator(
 
 REDACTED_PAYLOAD = "[REDACTED_AT_BOUNDARY]"
 SPAN_MARKER = "[REDACTED]"
+BROWSER_STUB = "[REDACTED_BROWSER_STATE]"
+CONNECTOR_NAME = re.compile(r"^[a-z0-9_-]{1,64}$")
 WINDOW_KEYS = (
     "turns_included", "turn_ids", "includes_tool_trace",
     "trigger", "failure_tag", "out_of_window_dropped",
+    "run_kind", "tool_steps_included",
+)
+MECHANICS_KEYS = (
+    "dropped_constraints", "tool_sequence", "retry_count", "model_id", "client_version",
+    "thread_turn_count", "compaction_count", "approx_context_tokens", "constraint_age_turns",
 )
 PROVENANCE_KEYS = ("author_id", "license", "signature", "public_key", "signed_at")
+AGENTIC_RUNS = {"routine_wake", "background_run"}
 
 
 class Rejection(Exception):
@@ -89,21 +101,28 @@ def _mechanics_only(candidate, turns):
     return _envelope(candidate, result["taint_check"], REDACTED_PAYLOAD, None, None)
 
 
+def _agentic_zero_turn(window):
+    return window.get("turns_included") == 0 and window.get("run_kind") in AGENTIC_RUNS
+
+
 def _shareable(candidate, scope, turns):
-    if not isinstance(turns, list) or not turns:
+    window = candidate.get("window") if isinstance(candidate.get("window"), dict) else {}
+    if not isinstance(turns, list) or (len(turns) == 0 and not _agentic_zero_turn(window)):
         raise Rejection("bounded-window", ["a shareable clip needs the selected turns"])
     requested = _requested_redactions(candidate)
-    needles_by_id = _needles_for(candidate, requested)
+    needles_by_id, stubs_by_id = _needles_for(candidate, requested)
     redacted_turns, span_count = _redact_turns(
         turns,
         candidate.get("redact_spans") or [],
         candidate.get("redact_texts") or [],
         needles_by_id,
+        stubs_by_id,
     )
     summary, summary_spans = _redact_summary(
         candidate.get("summary"),
         candidate.get("redact_texts") or [],
         needles_by_id,
+        stubs_by_id,
     )
     span_count += summary_spans
     joined = "\n".join(turn["content"] for turn in redacted_turns)
@@ -111,7 +130,7 @@ def _shareable(candidate, scope, turns):
         joined = joined + "\n" + summary
     still_present = {
         ref_id for ref_id, needles in needles_by_id.items()
-        if any(needle and needle in joined for needle in needles)
+        if any(_needle_remains(joined, needle, stubs_by_id.get(ref_id, SPAN_MARKER)) for needle in needles)
     }
     requested -= still_present
     result = taint_check.evaluate(_gate_input(candidate, scope, requested))
@@ -147,8 +166,12 @@ def _requested_redactions(candidate):
 
 
 def _needles_for(candidate, requested):
-    """Map a redacted reference id to the strings that must leave the payload."""
-    needles = {}
+    """Map a redacted reference id to the strings that must leave the payload.
+
+    The second map is the typed stub that replaces those strings. Connector
+    and browser stubs name the integration and carry no message content.
+    """
+    needles, stubs = {}, {}
     for ref in candidate.get("references") or []:
         if not isinstance(ref, dict):
             continue
@@ -163,7 +186,39 @@ def _needles_for(candidate, requested):
             if isinstance(marker, str) and marker:
                 found.append(marker)
         needles[ref_id] = found
-    return needles
+        stubs[ref_id] = _stub_for(ref, subject)
+    return needles, stubs
+
+
+def _stub_for(ref, subject):
+    kind = subject.get("kind") if isinstance(subject, dict) else None
+    if kind == "browser-state":
+        return BROWSER_STUB
+    if kind == "connector-output":
+        name = _connector_name(ref, subject if isinstance(subject, dict) else {})
+        if name:
+            return f"[REDACTED_CONNECTOR: {name}]"
+        return "[REDACTED_CONNECTOR]"
+    return SPAN_MARKER
+
+
+def _connector_name(ref, subject):
+    for candidate in (ref.get("connector"), subject.get("connector")):
+        if isinstance(candidate, str) and CONNECTOR_NAME.fullmatch(candidate):
+            return candidate
+    ref_id = subject.get("id")
+    if isinstance(ref_id, str) and CONNECTOR_NAME.fullmatch(ref_id):
+        return ref_id
+    return None
+
+
+def _needle_remains(text, needle, stub):
+    """True when ``needle`` is still visible outside an intentional stub."""
+    if not needle:
+        return False
+    if stub and needle in stub:
+        text = text.replace(stub, "")
+    return needle in text
 
 
 def _reject_payload_in_mechanics(candidate, resolved, turns):
@@ -178,20 +233,17 @@ def _reject_payload_in_mechanics(candidate, resolved, turns):
     _reject_mechanics_leak(candidate.get("mechanics"), _turn_texts(turns), needles)
 
 
-def _redact_summary(summary, texts, needles_by_id):
+def _redact_summary(summary, texts, needles_by_id, stubs_by_id):
     if summary is None:
         return None, 0
     if not isinstance(summary, str):
         raise Rejection("client-side-redaction", ["summary must be a string"])
-    needles = [text for text in texts if isinstance(text, str)]
-    needles.extend(needle for group in needles_by_id.values() for needle in group)
-    ranges = []
-    for needle in needles:
-        ranges.extend(_find_ranges(summary, needle))
+    ranges = [span for text in texts if isinstance(text, str) for span in _find_ranges(summary, text, SPAN_MARKER)]
+    ranges.extend(_needle_ranges(summary, needles_by_id, stubs_by_id))
     return _apply_ranges(summary, ranges)
 
 
-def _redact_turns(turns, spans, texts, needles_by_id):
+def _redact_turns(turns, spans, texts, needles_by_id, stubs_by_id):
     by_index = {}
     for span in spans:
         if not isinstance(span, dict):
@@ -199,7 +251,6 @@ def _redact_turns(turns, spans, texts, needles_by_id):
         index = span.get("turn_index", span.get("index"))
         by_index.setdefault(index, []).append(span)
     global_texts = [text for text in texts if isinstance(text, str)]
-    needle_list = [needle for group in needles_by_id.values() for needle in group]
     cleaned = []
     total = 0
     seen_indexes = set()
@@ -218,9 +269,10 @@ def _redact_turns(turns, spans, texts, needles_by_id):
                 raise Rejection("client-side-redaction", [f"redact span on turn {index} is not a character range"])
             if not 0 <= start < end <= len(content):
                 raise Rejection("client-side-redaction", [f"redact span on turn {index} is out of range"])
-            ranges.append((start, end))
-        for needle in global_texts + needle_list:
-            ranges.extend(_find_ranges(content, needle))
+            ranges.append((start, end, SPAN_MARKER))
+        for needle in global_texts:
+            ranges.extend(_find_ranges(content, needle, SPAN_MARKER))
+        ranges.extend(_needle_ranges(content, needles_by_id, stubs_by_id))
         content, count = _apply_ranges(content, ranges)
         total += count
         cleaned.append({"index": index, "role": turn["role"], "content": content})
@@ -230,7 +282,16 @@ def _redact_turns(turns, spans, texts, needles_by_id):
     return cleaned, total
 
 
-def _find_ranges(content, needle):
+def _needle_ranges(content, needles_by_id, stubs_by_id):
+    ranges = []
+    for ref_id, group in needles_by_id.items():
+        marker = stubs_by_id.get(ref_id, SPAN_MARKER)
+        for needle in group:
+            ranges.extend(_find_ranges(content, needle, marker))
+    return ranges
+
+
+def _find_ranges(content, needle, marker):
     if not needle:
         return []
     ranges = []
@@ -239,24 +300,27 @@ def _find_ranges(content, needle):
         found = content.find(needle, start)
         if found < 0:
             return ranges
-        ranges.append((found, found + len(needle)))
+        ranges.append((found, found + len(needle), marker))
         start = found + len(needle)
 
 
 def _apply_ranges(content, ranges):
+    """Apply ``(start, end, marker)`` spans. Overlaps collapse into one span."""
     if not ranges:
         return content, 0
     merged = []
-    for start, end in sorted(ranges):
+    for start, end, marker in sorted(ranges, key=lambda item: (item[0], item[1])):
         if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            prev_start, prev_end, prev_marker = merged[-1]
+            chosen = marker if prev_marker == SPAN_MARKER and marker != SPAN_MARKER else prev_marker
+            merged[-1] = (prev_start, max(prev_end, end), chosen)
         else:
-            merged.append((start, end))
+            merged.append((start, end, marker))
     pieces = []
     cursor = 0
-    for start, end in merged:
+    for start, end, marker in merged:
         pieces.append(content[cursor:start])
-        pieces.append(SPAN_MARKER)
+        pieces.append(marker)
         cursor = end
     pieces.append(content[cursor:])
     return "".join(pieces), len(merged)
@@ -291,6 +355,14 @@ def _provenance(scope, provenance):
     return {key: provenance[key] for key in PROVENANCE_KEYS}
 
 
+def _mechanics(candidate):
+    """Copy structural mechanics, including context-pressure counts, and nothing else."""
+    raw = candidate.get("mechanics")
+    if not isinstance(raw, dict):
+        return {}
+    return {key: raw[key] for key in MECHANICS_KEYS if key in raw}
+
+
 def _envelope(candidate, taint, payload, digest, provenance):
     window = candidate.get("window") if isinstance(candidate.get("window"), dict) else {}
     envelope = {
@@ -300,7 +372,7 @@ def _envelope(candidate, taint, payload, digest, provenance):
         "scope_tier": taint["effective_tier"],
         "taint_check": taint,
         "window": {key: window[key] for key in WINDOW_KEYS if key in window},
-        "mechanics": candidate.get("mechanics") if isinstance(candidate.get("mechanics"), dict) else {},
+        "mechanics": _mechanics(candidate),
         "payload": payload,
         "payload_sha256": digest,
         "provenance": provenance,

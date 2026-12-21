@@ -20,8 +20,8 @@
 
 The key words **MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** are to be interpreted as described in RFC 2119 and RFC 8174 when, and only when, they appear in capitals.
 
-- **Subject**: anything that can carry a sharing tier: a workspace, bot, repo, directory, file, thread, turn, memory, tool output, or prompt file.
-- **Clip**: a bounded record of one flagged incident (a "disengagement"), made of a window of turns and an optional tool trace.
+- **Subject**: anything that can carry a sharing tier: a workspace, bot, repo, directory, file, thread, turn, memory, tool output, connector output, browser state, routine, or prompt file.
+- **Clip**: a bounded record of one flagged incident (a "disengagement"), made of a window of turns and an optional bounded tool trace. A routine wake or background run may contain tool steps and zero chat turns.
 - **Envelope**: the JSON object defined by [`schemas/clip-envelope.json`](schemas/clip-envelope.json). It is what the user previews and what is transmitted.
 - **Payload**: the user content inside a clip (prompts, responses, file contents, quoted material).
 - **Mechanics**: the structural description of what went wrong (tool sequence and outcomes, retries, dropped constraints, failure tag), with user content removed.
@@ -59,8 +59,10 @@ Outside the boundary are: the model provider, any training or feedback ingestion
 | Threat | Defense |
 | --- | --- |
 | Accidental over-sharing through a global toggle | Default-private tiers; per-clip, per-incident consent |
-| Private material pulled into a shareable clip through references (files read by tools, memories, earlier turns) | Strictest-wins taint propagation (Invariant 3) |
-| Background history riding along with a clip | Bounded window (Invariant 6) |
+| Private material pulled into a shareable clip through references (files read by tools, memories, earlier turns, connector output, browser state) | Strictest-wins taint propagation (Invariant 3) |
+| Connector or browser content that is someone else's private data, not only the user's | `connector-output` and `browser-state` default to `private` and do not inherit a looser tier (§4.6) |
+| Background history, or an unbounded tool trace from a routine or background run, riding along with a clip | Bounded window: at most 6 chat turns, and at most 24 tool steps (Invariant 6) |
+| Context-drift bugs that can only be reported by pasting the transcript | Zero-payload mechanics telemetry: turn count, compactions, approximate tokens, constraint age (§6.2) |
 | Redaction performed server-side, after the data has already left | Client-side redaction (Invariant 4) |
 | Bytes sent differing from bytes previewed | Exact-byte receipt hash match (Invariant 5) |
 | Tiers loosened by app updates, migrations, or re-auth | No silent flips (Invariant 2) |
@@ -106,9 +108,11 @@ A clip MAY always be shared at a tier **more** restrictive than its effective ti
 
 A policy's `inherit` flag lets contained subjects (files in a workspace, turns in a thread) take the container's tier when they have no declaration of their own. Inheritance MUST NOT loosen a tier. An explicit declaration on a contained subject replaces the inherited tier for that subject, but taint propagation (§4.4) still applies whenever that subject is referenced.
 
+Inheritance MUST NOT raise a `connector-output` or `browser-state` subject. Those kinds stay `private` until the user writes an explicit override for that subject (§4.6).
+
 ### 4.4 References and taint propagation
 
-A clip window **references** a subject if the subject is quoted, attached, read or written by a tool call in the window, injected from memory, included as system or project instructions, or otherwise present in the content the clip would export.
+A clip window **references** a subject if the subject is quoted, attached, read or written by a tool call in the window, injected from memory, included as system or project instructions, pulled from a connector or the browser, produced by a routine, or otherwise present in the content the clip would export.
 
 The **effective tier** of a clip is the **strictest** tier among all referenced subjects and the thread itself ("strictest-wins").
 
@@ -130,17 +134,46 @@ A thread is marked `clip-shareable`. During the flagged window the assistant rea
 - Option B: the clip is exported as `mechanics-only`, with `payload = "[REDACTED_AT_BOUNDARY]"` (see [`examples/mechanics-only.json`](examples/mechanics-only.json)).
 - Option C: the user cancels. A `blocked` ledger entry MAY be recorded.
 
+### 4.6 Connector outputs, browser state, and routines
+
+Agentic assistants pull in subjects a chat transcript does not contain:
+
+- **`connector-output`**: a read from an integration such as email, Slack, Drive, Calendar, or X.
+- **`browser-state`**: open tabs, page text, or other browser session state the assistant read.
+- **`routine`**: a scheduled wake the user configured.
+
+`connector-output` and `browser-state` MUST be treated as `private` unless the user has an explicit override for that subject. Inheritance MUST NOT raise them. A workspace or thread set to `clip-shareable` does not make a Slack thread or an open tab shareable.
+
+These two kinds default strictly to `private` because they frequently carry **third-party** private data, not only the user's own. A connector message is often someone else's mail or chat. Browser state often includes a page the user is logged into on someone else's service. Treating them as ordinary inherited files would export that data inside a clip the user meant as a bug report.
+
+When a private connector or browser reference is redacted out of a payload, the client MUST leave a typed stub instead of the content:
+
+- `[REDACTED_CONNECTOR: <name>]`, where `<name>` matches `^[a-z0-9_-]{1,64}$` (for example `slack` or `gdrive`). The name is a controlled identifier, never message text, titles, or URLs.
+- `[REDACTED_BROWSER_STATE]`
+
+The stub lets a failure report show which integration failed, with no third-party content crossing the boundary. A mechanics-only export still carries the zero-payload drift telemetry in §6.2; the stub is what remains when the user redacts the reference and keeps a payload.
+
+`routine` is an ordinary subject. An untagged routine is `private`. A routine the user has explicitly raised follows that tier. A routine waking is not consent to export. Packaging a clip of that wake is still an explicit user action (§5.1).
+
+See [`examples/scope-policy.json`](examples/scope-policy.json) for a workspace that stays private, keeps connector and browser subjects private, and records one user override that raises a single thread.
+
 ## 5. Bounded Clip Capture
 
 ### 5.1 Trigger
 
 A clip MUST be created only by an explicit user action. The `window.trigger` field records which one: `user_disengagement_flag`, `user_manual_selection`, or `user_bug_report`. Clients MUST NOT capture or package clips automatically or in the background.
 
+A routine wake or a background run finishing MUST NOT itself create a clip. `window.run_kind` records which kind of run the user flagged. It is not a trigger, and it MUST NOT be used as one. The allowed values are `interactive` (the default when the field is omitted), `routine_wake`, and `background_run`.
+
 ### 5.2 Window
 
-- A clip window contains the turns the user selected around the incident, typically 2–6 turns, plus the tool trace for those turns if the user includes it.
-- v0.1 sets a hard cap: `window.turns_included` MUST be between 1 and 6.
-- A clip MUST NOT include background history, earlier turns outside the selection, other threads, memories, or files that are not part of the selected window (Invariant 6).
+A clip window is the incident the user selected, not the assistant's memory and not the whole run.
+
+- **Interactive chat** (`run_kind` omitted or `interactive`): `window.turns_included` MUST be an integer from 1 to 6.
+- **Agentic runs** (`run_kind` of `routine_wake` or `background_run`): `window.turns_included` MUST be an integer from 0 to 6. Zero is allowed because these runs may have no chat turns. The trace is the tool steps the user chose to include. A value from 1 to 6 is still capped at 6.
+- `window.tool_steps_included`, when present, MUST be an integer from 0 to 24. This cap is separate from the chat-turn cap. A routine can take many tool steps and still MUST NOT dump an unbounded trace.
+- `window.turn_ids`, when present, MUST list exactly `turns_included` ids, and MUST be empty when `turns_included` is 0.
+- A clip MUST NOT include background history, earlier turns outside the selection, other threads, other runs, memories, or files that are not part of the selected window (Invariant 6).
 - Out-of-window context MUST be dropped before packaging. Clients SHOULD record how much was dropped in `window.out_of_window_dropped`.
 - If a tool trace is included, it is subject to the same taint and redaction rules as turns.
 
@@ -163,10 +196,22 @@ The split and all redaction MUST run on the client (Invariant 4). If the local r
 
 `mechanics` MAY include `dropped_constraints`, `tool_sequence` (step, kind, status, optional error class), `retry_count`, `model_id`, and `client_version`. These fields SHOULD use controlled identifiers rather than free text, so that user content cannot leak through them. Mechanics MUST NOT contain payload text, file contents, file paths that reveal private subject matter, or memory contents.
 
+`mechanics` MAY also include zero-payload context-pressure fields, so a context-drift bug can be debugged after the payload is removed. Long threads, compactions, and routines make this the usual failure mode: a constraint stated many turns ago is gone, and the transcript is exactly what must not leave.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `thread_turn_count` | integer ≥ 0 | How many turns the thread held at capture, including turns left outside the window. |
+| `compaction_count` | integer ≥ 0 | How many times the client compacted or summarized the context before capture. |
+| `approx_context_tokens` | integer ≥ 0 | Approximate token count of the context at capture. An estimate, not the text. |
+| `constraint_age_turns` | integer ≥ 0 | How many turns ago a dropped constraint was stated. When several were dropped, this is the age of the oldest. |
+
+These fields MUST be counts. They MUST NOT contain constraint text, prompts, file paths, connector bodies, or message excerpts. Downgrading a clip to `mechanics-only` MUST preserve them: the tier change removes payload, not the drift telemetry. With the payload gone, these counts are what make a context-drift bug debuggable on the far side of the boundary.
+
 ### 6.3 Redaction
 
-- For `mechanics-only`, `payload` MUST be exactly `"[REDACTED_AT_BOUNDARY]"`, and `payload_sha256` and `provenance` MUST be `null`.
-- For `clip-shareable` and `attributed-open`, `payload` is an object with the selected `turns`, an optional `summary`, and `redacted_spans` counting removed spans. Redacted spans SHOULD be replaced with a visible marker such as `[REDACTED]`.
+- For `mechanics-only`, `payload` MUST be exactly `"[REDACTED_AT_BOUNDARY]"`, and `payload_sha256` and `provenance` MUST be `null`. The context-pressure fields in §6.2 MUST still be copied through when the client has them.
+- For `clip-shareable` and `attributed-open`, `payload` is an object with the selected `turns` (empty only when `window.turns_included` is 0), an optional `summary`, and `redacted_spans` counting removed spans. Redacted spans SHOULD be replaced with a visible marker such as `[REDACTED]`.
+- A redacted `connector-output` reference MUST be replaced with `[REDACTED_CONNECTOR: <name>]` as defined in §4.6. A redacted `browser-state` reference MUST be replaced with `[REDACTED_BROWSER_STATE]`. The generic `[REDACTED]` marker remains appropriate for other private subjects.
 - Redaction MUST remove private references, not merely hide them visually.
 - After redaction, the taint check MUST be recomputed (§4.4).
 
@@ -235,12 +280,12 @@ A user MAY revoke a previously exported clip. The client appends a `revocation` 
 
 | # | Invariant | Requirement | If violated (required failure mode) |
 | --- | --- | --- | --- |
-| 1 | **Default-private** | New workspaces, bots, files, and threads start as `private`. | Fail closed: treat untagged or unreadable items as `private`. |
-| 2 | **No silent flips** | App updates, migrations, sync, or re-auth flows never change a tier from `private` (or any tier) to a less restrictive one. | Revert to the previous tier, or to `private`; require explicit re-consent showing a diff of the change. |
-| 3 | **Taint propagation** | Any private file, memory, or tool output referenced in the window taints the payload. | Block payload upload; allow `mechanics-only` only after full redaction, or after redacting the private refs and recomputing taint. |
+| 1 | **Default-private** | New workspaces, bots, files, threads, connector outputs, browser state, and routines start as `private`. | Fail closed: treat untagged or unreadable items as `private`. |
+| 2 | **No silent flips** | App updates, migrations, sync, or re-auth flows never change a tier from `private` (or any tier) to a less restrictive one. Inheritance never raises connector output or browser state. | Revert to the previous tier, or to `private`; require explicit re-consent showing a diff of the change. |
+| 3 | **Taint propagation** | Any private file, memory, tool output, connector output, or browser state referenced in the window taints the payload. | Block payload upload; allow `mechanics-only` only after full redaction, or after redacting the private refs and recomputing taint. |
 | 4 | **Client-side redaction** | Redaction happens before network transmission, never on the server. | Abort upload if the redactor cannot run locally. |
 | 5 | **Exact-byte receipt** | The uploaded bytes must match the SHA-256 hash shown in the user preview. | Reject transmission on hash mismatch; require a fresh preview and approval. |
-| 6 | **Bounded window** | Clips include only the explicitly selected turns, never background history. | Drop out-of-window context before packaging; if it cannot be separated, abort. |
+| 6 | **Bounded window** | Clips include only the explicitly selected turns (at most 6; zero only for `routine_wake` or `background_run`) and at most 24 tool steps, never background history or another run. The trigger is always an explicit user action. | Drop out-of-window context before packaging; if it cannot be separated, or a cap is exceeded, abort. |
 
 An implementation is **ClipLedger-conformant** only if it enforces all six invariants. Conformance cannot be claimed for a subset.
 
