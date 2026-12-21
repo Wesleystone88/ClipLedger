@@ -59,33 +59,67 @@ When a clip touches several items, **the strictest tier wins**. A single `privat
 ## Repository layout
 
 ```text
-clip-ledger/
+clipledger/
+├── LICENSE                   # Apache License 2.0
 ├── README.md                 # This overview
 ├── SPEC.md                   # Formal v0.1 protocol specification
 ├── schemas/
 │   ├── scope-policy.json     # Workspace/file/thread tier policy (JSON Schema 2020-12)
 │   ├── clip-envelope.json    # Bounded disengagement clip envelope (JSON Schema 2020-12)
 │   └── ledger-entry.json     # Local append-only receipt entry (JSON Schema 2020-12)
-└── examples/
+├── examples/
     ├── mechanics-only.json   # Redacted mechanics-only bug-report clip
-    └── attributed-clip.json  # Signed attributed-open clip (github:Wesleystone88)
+    ├── attributed-clip.json  # Signed attributed-open clip (github:Wesleystone88)
+    ├── drift-clip.json       # clip-shareable clip of a multi-turn context-drift failure
+    └── ledger.jsonl          # Hash-chained local ledger: one export, one blocked, one revocation
+├── reference/
+│   ├── verify_ledger.py      # Verifies ledger schema, hash chain, and exported-bytes hashes
+│   ├── taint_check.py        # Boundary taint gate: default-private, strictest-wins, 6-turn cap
+│   └── redactor.py           # Client-side mechanics/payload split and canonical payload hash
+└── tests/
+    └── test_reference.py     # Schema, ledger, taint-gate, and redactor tests
 ```
 
-The Page that this spec grew from also sketches a `reference/` folder (`taint-check.ts`, `redactor.ts`). That reference implementation is planned but not included yet.
+`reference/taint_check.py` evaluates a candidate window and its referenced files, memories, and tool outputs against a scope policy. Untagged subjects stay private, a private reference blocks payload upload, tiers are never raised silently, and a window longer than 6 turns is refused. `reference/redactor.py` splits mechanics from payload on the client and emits a schema-valid envelope: `[REDACTED_AT_BOUNDARY]` with a null payload hash for mechanics-only, or a canonical SHA-256 of the payload for `clip-shareable` and `attributed-open`.
 
 ## Validate the examples
 
 ```bash
-pip install "jsonschema[format]"
+pip install "jsonschema[format]" pytest
 python - <<'PY'
 import json, jsonschema
 schema = json.load(open("schemas/clip-envelope.json"))
 validator = jsonschema.Draft202012Validator(schema, format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
-for name in ["examples/mechanics-only.json", "examples/attributed-clip.json"]:
+for name in ["examples/mechanics-only.json", "examples/attributed-clip.json", "examples/drift-clip.json"]:
     validator.validate(json.load(open(name)))
     print(name, "OK")
 PY
 ```
+
+## Verify a ledger
+
+```bash
+python3 reference/verify_ledger.py examples/ledger.jsonl
+```
+
+This checks each line against `schemas/ledger-entry.json`, recomputes the hash chain, and confirms every export's `envelope_sha256` matches its `exported_bytes`. Editing or removing any line breaks the chain and the check fails.
+
+## Run the tests
+
+```bash
+pip install "jsonschema[format]" pytest
+pytest
+python3 reference/verify_ledger.py examples/ledger.jsonl
+```
+
+`pytest` validates every schema and the three example clips, reruns the ledger verifier against a tampered line and a removed line, and exercises the taint gate and redactor. To run the gate or the redactor on one candidate document:
+
+```bash
+python3 reference/taint_check.py candidate.json
+python3 reference/redactor.py candidate.json
+```
+
+The candidate carries a `scope-policy` object, the clip `window`, and the referenced subjects. When the gate passes, `taint_check.py` prints the envelope's `taint_check` object. `redactor.py` prints the full envelope.
 
 ## Open questions for v0.2
 
@@ -96,4 +130,4 @@ See [SPEC.md §9](SPEC.md#9-open-questions-for-v02).
 
 ## License
 
-No license file is included yet. Pick one before publishing (for a spec, CC-BY-4.0 or Apache-2.0 are common choices).
+Copyright 2026 Wesleystone88. Licensed under the [Apache License, Version 2.0](LICENSE).
