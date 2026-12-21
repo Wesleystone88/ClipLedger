@@ -6,7 +6,7 @@
 
 Tesla FSD does not upload the whole drive when the car disengages. It keeps a bounded disengagement clip around that moment. ClipLedger (`clipledger/0.1`) is that split for AI assistants: a **bounded disengagement clip**, not an all-or-nothing global "share my chats for training" toggle.
 
-You flag one incident. A short window can leave the machine only after a client-side taint check, redaction, and an exact-byte receipt. The window is a few chat turns, or the tool steps of a routine wake or background run. Connector output and browser state stay private unless you explicitly raise them. Long-thread drift is reported as counts (turns, compactions, approximate tokens, constraint age), not as the transcript.
+You flag one incident. A short window can leave the machine only after a client-side taint check, redaction, and an exact-byte receipt. The window is a few chat turns, or the tool steps of a routine wake or background run. Connector output and browser state stay private unless you explicitly raise them. When a parent bot quotes a subagent or teammate bot, that source's tier crosses the bot boundary, including a chain of delegations, and the strictest tier wins. Long-thread drift is reported as counts (turns, compactions, approximate tokens, constraint age), not as the transcript.
 
 > Status: **draft v0.1**. Protocol identifier: `clipledger/0.1`. Full protocol: **[SPEC.md](SPEC.md)**.
 
@@ -69,13 +69,13 @@ Everything in steps 2–6 runs **inside your boundary**, before any network tran
 | `clip-shareable` | No | User-selected window + mechanics, after preview | Everyday workflow tasks, public open-source builds |
 | `attributed-open` | No | Selected clip + signed author ID, timestamp, and content hash | Sharing original reasoning when the author wants provenance credit |
 
-When a clip touches several items, **the strictest tier wins**. A single `private` reference blocks payload upload unless it is redacted out. Connector outputs and browser state do not inherit a looser workspace or thread tier. See [SPEC.md §4.6](SPEC.md#46-connector-outputs-browser-state-and-routines).
+When a clip touches several items, **the strictest tier wins**. A single `private` reference blocks payload upload unless it is redacted out. Connector outputs and browser state do not inherit a looser workspace or thread tier. A `private` subagent or teammate hop taints a `clip-shareable` parent down to `private`. A `mechanics-only` hop taints it down to `mechanics-only`. A clean handoff, where every hop is at the parent's tier or looser, does not tighten the clip. Multi-hop chains (bot A → subagent B → subagent C) keep the strictest tier in the chain. See [SPEC.md §4.6](SPEC.md#46-connector-outputs-browser-state-and-routines) and [SPEC.md §4.7](SPEC.md#47-multi-bot-and-subagent-handoff).
 
 ## Six non-negotiable invariants
 
 1. **Default-private**: new items start private; untagged items are treated as private.
 2. **No silent flips**: updates, re-auth, or inheritance never raise a tier. Connector output and browser state stay private until you override that subject.
-3. **Taint propagation**: any private file, memory, tool output, connector output, or browser state in the window taints the payload.
+3. **Taint propagation**: any private file, memory, tool output, connector output, browser state, or incorporated subagent or teammate output in the window taints the payload. A mechanics-only hop lowers the clip to mechanics-only.
 4. **Client-side redaction**: redaction happens before transmission, never on the server.
 5. **Exact-byte receipt**: uploaded bytes must match the SHA-256 shown in the preview.
 6. **Bounded window**: only the explicitly selected turns (at most 6; zero only for a routine or background run) and at most 24 tool steps are included.
@@ -96,6 +96,8 @@ clipledger/
 │   ├── mechanics-only.json   # Redacted mechanics-only bug-report clip
 │   ├── attributed-clip.json  # Signed attributed-open clip (github:Wesleystone88)
 │   ├── drift-clip.json       # clip-shareable clip of a multi-turn context-drift failure
+│   ├── handoff-clip.json     # mechanics-only clip tainted by a private multi-hop handoff
+│   ├── handoff-clean.json    # clip-shareable clip with a clean subagent and teammate handoff
 │   └── ledger.jsonl          # Hash-chained local ledger: one export, one blocked, one revocation
 ├── reference/
 │   ├── clip_demo.py          # One-command loop: flag, taint, redact, receipt, ledger, verify
@@ -108,7 +110,7 @@ clipledger/
     └── test_reference.py     # Schema, ledger, taint-gate, redactor, and demo tests
 ```
 
-`examples/scope-policy.json` is a private workspace. Slack, the open browser tab, and a routine stay private. One thread is raised to `clip-shareable` by an explicit user override. `reference/taint_check.py` evaluates a candidate window against a policy like that one. Untagged subjects stay private, a private reference blocks payload upload, tiers are never raised silently, interactive windows are 1–6 turns, routine and background windows may be 0 turns, and tool traces cap at 24 steps. `reference/redactor.py` splits mechanics from payload on the client and emits a schema-valid envelope. Mechanics-only exports keep the context-pressure counts and replace the payload with `[REDACTED_AT_BOUNDARY]`. Shareable exports hash the canonical payload and leave typed stubs where connector or browser content was removed.
+`examples/scope-policy.json` is a private workspace. Slack, the open browser tab, and a routine stay private. One thread is raised to `clip-shareable` by an explicit user override. `reference/taint_check.py` evaluates a candidate window against a policy like that one. Untagged subjects stay private, a private reference blocks payload upload, tiers are never raised silently, interactive windows are 1–6 turns, routine and background windows may be 0 turns, and tool traces cap at 24 steps. A handoff from a subagent or teammate bot joins that check. Private and mechanics-only sources tighten the parent clip, a clean handoff does not, and a chain of delegations stays strictest-wins. Clips with no `handoff` field are unchanged. `reference/redactor.py` splits mechanics from payload on the client and emits a schema-valid envelope. Mechanics-only exports keep the context-pressure counts and replace the payload with `[REDACTED_AT_BOUNDARY]`. Shareable exports hash the canonical payload and leave typed stubs where connector or browser content was removed.
 
 ## Open questions for v0.2
 

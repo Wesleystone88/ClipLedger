@@ -17,6 +17,8 @@ CLIPS = (
     "examples/mechanics-only.json",
     "examples/attributed-clip.json",
     "examples/drift-clip.json",
+    "examples/handoff-clip.json",
+    "examples/handoff-clean.json",
 )
 SCHEMAS = (
     "schemas/scope-policy.json",
@@ -770,3 +772,340 @@ def test_clip_demo_runs_the_full_loop():
     assert clip_demo.CONNECTOR_MARKER not in export["exported_bytes"]
     assert clip_demo.BROWSER_MARKER not in export["exported_bytes"]
     assert "nothing transmitted" in proc.stdout
+
+
+def _hop(source_id, tier, kind="subagent", inherited=None, prior=None):
+    if inherited is None:
+        inherited = tier in ("private", "mechanics-only")
+    body = {
+        "source_id": source_id,
+        "source_scope_tier": tier,
+        "kind": kind,
+        "taint_inherited": inherited,
+    }
+    if prior is not None:
+        body["delegated_from"] = prior
+    return body
+
+
+def _chain(depth, tier="clip-shareable"):
+    hop = None
+    for index in range(depth, 0, -1):
+        hop = _hop(f"agent-{index}", tier, inherited=False, prior=hop)
+    return hop
+
+
+def test_single_hop_private_subagent_taints_shareable_parent():
+    result = taint_check.evaluate(_candidate(handoff=[
+        _hop("subagent-b", "private"),
+    ]))
+    assert result["passed"] is False
+    assert result["blocked_by_invariant"] == "taint-propagation"
+    assert result["taint_check"] is None
+    tiers = {item["id"]: item["tier"] for item in result["resolved"]}
+    assert tiers["subagent-b"] == "private"
+    assert tiers["thread-1"] == "clip-shareable"
+
+
+def test_single_hop_private_teammate_taints_shareable_parent():
+    result = taint_check.evaluate(_candidate(references=[
+        {
+            "kind": "thread",
+            "id": "thread-1",
+            "handoff": _hop("teammate-b", "private", kind="teammate"),
+        },
+    ]))
+    assert result["blocked_by_invariant"] == "taint-propagation"
+    assert any(item["id"] == "teammate-b" and item["handoff_kind"] == "teammate" for item in result["resolved"])
+
+
+def test_single_hop_mechanics_only_lowers_shareable_parent():
+    hop = [_hop("subagent-b", "mechanics-only")]
+    blocked = taint_check.evaluate(_candidate(handoff=hop))
+    assert blocked["passed"] is False
+    assert blocked["blocked_by_invariant"] == "no-silent-flips"
+    assert any("mechanics-only" in problem for problem in blocked["problems"])
+
+    exported = taint_check.evaluate(_candidate(handoff=hop, export_tier="mechanics-only"))
+    assert exported["passed"] is True
+    assert exported["taint_check"]["effective_tier"] == "mechanics-only"
+    assert exported["taint_check"]["private_refs_seen"] == 0
+    assert exported["taint_check"]["private_refs_in_payload"] == 0
+
+    implied = taint_check.evaluate(_candidate(handoff=hop, export_tier=None))
+    assert implied["passed"] is True
+    assert implied["taint_check"]["effective_tier"] == "mechanics-only"
+
+
+def test_multihop_private_chain_taints_shareable_parent():
+    """Bot A incorporates subagent B, which incorporated private subagent C."""
+    result = taint_check.evaluate(_candidate(handoff=[
+        _hop(
+            "subagent-b",
+            "clip-shareable",
+            inherited=True,
+            prior=_hop("subagent-c", "private"),
+        ),
+    ]))
+    assert result["passed"] is False
+    assert result["blocked_by_invariant"] == "taint-propagation"
+    tiers = {item["id"]: item["tier"] for item in result["resolved"]}
+    assert tiers["subagent-b"] == "clip-shareable"
+    assert tiers["subagent-c"] == "private"
+
+
+def test_multihop_mechanics_only_chain_lowers_parent():
+    result = taint_check.evaluate(_candidate(
+        handoff=[_hop(
+            "subagent-b",
+            "clip-shareable",
+            inherited=True,
+            prior=_hop("subagent-c", "mechanics-only", kind="teammate"),
+        )],
+        export_tier="mechanics-only",
+    ))
+    assert result["passed"] is True
+    assert result["taint_check"]["effective_tier"] == "mechanics-only"
+    assert result["taint_check"]["private_refs_in_payload"] == 0
+    blocked = taint_check.evaluate(_candidate(handoff=[
+        _hop(
+            "subagent-b",
+            "attributed-open",
+            inherited=True,
+            prior=_hop("subagent-c", "mechanics-only"),
+        ),
+    ]))
+    assert blocked["blocked_by_invariant"] == "no-silent-flips"
+
+
+def test_clean_handoff_does_not_tighten_or_raise_the_parent():
+    result = taint_check.evaluate(_candidate(handoff=[
+        _hop(
+            "subagent-b",
+            "clip-shareable",
+            inherited=False,
+            prior=_hop("teammate-c", "attributed-open", kind="teammate", inherited=False),
+        ),
+    ]))
+    assert result["passed"] is True
+    taint = result["taint_check"]
+    assert taint["effective_tier"] == "clip-shareable"
+    assert taint["private_refs_seen"] == 0
+    assert taint["private_refs_in_payload"] == 0
+    assert taint["unresolved_refs"] == 0
+    assert taint["refs_examined"] == 3
+    _validator(_load("schemas/clip-envelope.json")["properties"]["taint_check"]).validate(taint)
+
+
+def test_false_taint_inherited_does_not_launder_a_stricter_source():
+    private = taint_check.evaluate(_candidate(handoff=[
+        _hop("subagent-b", "private", inherited=False),
+    ]))
+    assert private["blocked_by_invariant"] == "taint-propagation"
+    mechanics = taint_check.evaluate(_candidate(handoff=[
+        _hop("subagent-b", "mechanics-only", inherited=False),
+    ]))
+    assert mechanics["blocked_by_invariant"] == "no-silent-flips"
+    nested = taint_check.evaluate(_candidate(handoff=[
+        _hop(
+            "subagent-b",
+            "clip-shareable",
+            inherited=False,
+            prior=_hop("subagent-c", "private", inherited=False),
+        ),
+    ]))
+    assert nested["blocked_by_invariant"] == "taint-propagation"
+
+
+def test_redacting_a_private_handoff_hop_recomputes_taint():
+    chain = [_hop(
+        "subagent-b",
+        "clip-shareable",
+        inherited=True,
+        prior=_hop("subagent-c", "private"),
+    )]
+    leaked = taint_check.evaluate(_candidate(handoff=chain))
+    assert leaked["blocked_by_invariant"] == "taint-propagation"
+    cleared = taint_check.evaluate(_candidate(handoff=chain, redacted_ids=["subagent-c"]))
+    assert cleared["passed"] is True
+    assert cleared["taint_check"]["effective_tier"] == "clip-shareable"
+    assert cleared["taint_check"]["private_refs_seen"] == 1
+    assert cleared["taint_check"]["private_refs_redacted"] == 1
+    assert cleared["taint_check"]["private_refs_in_payload"] == 0
+    by_bot_id = taint_check.evaluate(_candidate(handoff=chain, redacted_ids=["bot:subagent-c"]))
+    assert by_bot_id["passed"] is True
+    assert by_bot_id["taint_check"]["effective_tier"] == "clip-shareable"
+
+
+def test_delegated_from_alias_matches_handoff():
+    hop = _hop("subagent-b", "private")
+    by_handoff = taint_check.evaluate(_candidate(handoff=[hop]))
+    by_alias = taint_check.evaluate(_candidate(delegated_from=[hop]))
+    assert by_handoff["blocked_by_invariant"] == by_alias["blocked_by_invariant"] == "taint-propagation"
+    assert [item["tier"] for item in by_handoff["resolved"]] == [item["tier"] for item in by_alias["resolved"]]
+
+
+def test_malformed_handoff_fails_closed():
+    missing_tier = taint_check.evaluate(_candidate(handoff=[{
+        "source_id": "subagent-b",
+        "kind": "subagent",
+        "taint_inherited": False,
+    }]))
+    assert missing_tier["blocked_by_invariant"] == "default-private"
+    bad_kind = taint_check.evaluate(_candidate(handoff=[
+        _hop("subagent-b", "clip-shareable", kind="coworker", inherited=False),
+    ]))
+    assert bad_kind["blocked_by_invariant"] == "default-private"
+    not_an_object = taint_check.evaluate(_candidate(handoff="subagent-b"))
+    assert not_an_object["blocked_by_invariant"] == "default-private"
+
+
+def test_handoff_depth_cap_and_cycles_fail_closed():
+    within = taint_check.evaluate(_candidate(handoff=[_chain(8)]))
+    assert within["passed"] is True
+    assert within["taint_check"]["effective_tier"] == "clip-shareable"
+    assert within["taint_check"]["refs_examined"] == 9
+    over = taint_check.evaluate(_candidate(handoff=[_chain(9)]))
+    assert over["passed"] is False
+    assert over["blocked_by_invariant"] == "default-private"
+    cycle = _hop("subagent-b", "clip-shareable", inherited=False)
+    cycle["delegated_from"] = _hop("subagent-b", "clip-shareable", inherited=False)
+    looped = taint_check.evaluate(_candidate(handoff=[cycle]))
+    assert looped["passed"] is False
+    assert looped["blocked_by_invariant"] == "default-private"
+
+
+def test_block_payload_policy_still_blocks_a_redacted_private_hop():
+    result = taint_check.evaluate(_candidate(
+        policy=_policy(action="block-payload"),
+        handoff=[_hop("subagent-b", "private")],
+        redacted_ids=["subagent-b"],
+    ))
+    assert result["blocked_by_invariant"] == "taint-propagation"
+
+
+def test_omitted_handoff_matches_the_pre_handoff_gate():
+    omitted = taint_check.evaluate(_candidate())
+    explicit_null = taint_check.evaluate(_candidate(handoff=None))
+    assert omitted["passed"] is True
+    assert explicit_null == omitted
+    assert omitted["taint_check"]["refs_examined"] == 1
+    assert omitted["taint_check"]["effective_tier"] == "clip-shareable"
+    for name in (
+        "examples/mechanics-only.json",
+        "examples/attributed-clip.json",
+        "examples/drift-clip.json",
+    ):
+        assert "handoff" not in _load(name)
+
+
+def test_handoff_examples_match_the_gate_and_stay_schema_valid():
+    validator = _validator(_load("schemas/clip-envelope.json"))
+    tainted = _load("examples/handoff-clip.json")
+    clean = _load("examples/handoff-clean.json")
+    validator.validate(tainted)
+    validator.validate(clean)
+    tainted_gate = taint_check.evaluate({
+        "policy": _policy(),
+        "window": tainted["window"],
+        "references": [{"kind": "thread", "id": "thread-1"}],
+        "handoff": tainted["handoff"],
+        "export_tier": "mechanics-only",
+    })
+    assert tainted_gate["passed"] is True
+    assert tainted_gate["taint_check"] == tainted["taint_check"]
+    clean_gate = taint_check.evaluate({
+        "policy": _policy(),
+        "window": clean["window"],
+        "references": [{"kind": "thread", "id": "thread-1"}],
+        "handoff": clean["handoff"],
+        "export_tier": "clip-shareable",
+    })
+    assert clean_gate["passed"] is True
+    assert clean_gate["taint_check"] == clean["taint_check"]
+    assert clean["payload_sha256"] == redactor.payload_sha256(clean["payload"])
+    broken = json.loads(json.dumps(clean))
+    broken["handoff"][0]["kind"] = "coworker"
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(broken)
+    extra = json.loads(json.dumps(tainted))
+    extra["handoff"][0]["note"] = "quoted the private draft"
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(extra)
+
+
+def test_redactor_keeps_a_clean_handoff_on_a_shareable_envelope():
+    clean = _load("examples/handoff-clean.json")
+    envelope = redactor.redact(_clip(
+        clip_id=clean["clip_id"],
+        captured_at=clean["captured_at"],
+        window=clean["window"],
+        mechanics=clean["mechanics"],
+        summary=clean["payload"]["summary"],
+        turns=clean["payload"]["turns"],
+        handoff=clean["handoff"],
+    ))
+    _validator(_load("schemas/clip-envelope.json")).validate(envelope)
+    assert envelope["scope_tier"] == "clip-shareable"
+    assert envelope["handoff"] == clean["handoff"]
+    assert envelope["taint_check"] == clean["taint_check"]
+    assert envelope["payload_sha256"] == clean["payload_sha256"]
+    assert "handoff" not in envelope["payload"]
+
+
+def test_redactor_refuses_shareable_export_of_a_private_handoff():
+    with pytest.raises(redactor.Rejection) as caught:
+        redactor.redact(_clip(handoff=[_hop("subagent-b", "private")]))
+    assert caught.value.blocked_by_invariant == "taint-propagation"
+
+
+def test_delegated_from_array_keeps_the_strictest_sibling():
+    hop = _hop("subagent-b", "clip-shareable", inherited=True, prior=[
+        _hop("teammate-c", "clip-shareable", kind="teammate", inherited=False),
+        _hop("subagent-d", "mechanics-only"),
+    ])
+    doc = _load("examples/handoff-clean.json")
+    doc["handoff"] = [hop]
+    doc["scope_tier"] = "mechanics-only"
+    doc["payload"] = "[REDACTED_AT_BOUNDARY]"
+    doc["payload_sha256"] = None
+    doc["provenance"] = None
+    doc["taint_check"] = {
+        "status": "passed",
+        "refs_examined": 4,
+        "private_refs_seen": 0,
+        "private_refs_redacted": 0,
+        "private_refs_in_payload": 0,
+        "unresolved_refs": 0,
+        "effective_tier": "mechanics-only",
+    }
+    _validator(_load("schemas/clip-envelope.json")).validate(doc)
+    blocked = taint_check.evaluate(_candidate(handoff=[hop]))
+    assert blocked["blocked_by_invariant"] == "no-silent-flips"
+    allowed = taint_check.evaluate(_candidate(handoff=[hop], export_tier="mechanics-only"))
+    assert allowed["passed"] is True
+    assert allowed["taint_check"] == doc["taint_check"]
+
+
+def test_redactor_mechanics_only_preserves_multihop_handoff():
+    tainted = _load("examples/handoff-clip.json")
+    envelope = redactor.redact(_clip(
+        clip_id=tainted["clip_id"],
+        captured_at=tainted["captured_at"],
+        scope_tier="mechanics-only",
+        window=tainted["window"],
+        mechanics=tainted["mechanics"],
+        handoff=tainted["handoff"],
+        turns=[
+            {"index": 1, "role": "user", "content": "What did the subagent return?"},
+            {"index": 2, "role": "assistant", "content": "It quoted the unpublished draft."},
+        ],
+    ))
+    _validator(_load("schemas/clip-envelope.json")).validate(envelope)
+    assert envelope["payload"] == "[REDACTED_AT_BOUNDARY]"
+    assert envelope["payload_sha256"] is None
+    assert envelope["provenance"] is None
+    assert envelope["handoff"] == tainted["handoff"]
+    assert envelope["taint_check"] == tainted["taint_check"]
+    rendered = json.dumps(envelope)
+    assert "unpublished draft" not in rendered
