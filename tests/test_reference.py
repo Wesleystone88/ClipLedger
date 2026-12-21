@@ -8,6 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "reference"))
 
+import clip_demo  # noqa: E402
 import redactor  # noqa: E402
 import taint_check  # noqa: E402
 import verify_ledger  # noqa: E402
@@ -131,6 +132,7 @@ def test_schemas_and_example_clips_validate():
         ledger.validate(json.loads(line))
     scope = _validator(_load("schemas/scope-policy.json"))
     scope.validate(_policy())
+    scope.validate(_load("examples/scope-policy.json"))
 
 
 def test_verify_ledger_accepts_example():
@@ -175,7 +177,9 @@ def test_verify_ledger_fails_when_line_is_removed(tmp_path):
     assert any("hash chain" in problem for problem in problems)
 
 
-@pytest.mark.parametrize("kind", ["file", "memory", "tool-output"])
+@pytest.mark.parametrize("kind", [
+    "file", "memory", "tool-output", "connector-output", "browser-state", "routine",
+])
 def test_taint_blocks_private_reference(kind):
     result = taint_check.evaluate(_candidate(references=[
         {"kind": "thread", "id": "thread-1"},
@@ -186,7 +190,9 @@ def test_taint_blocks_private_reference(kind):
     assert result["taint_check"] is None
 
 
-@pytest.mark.parametrize("kind", ["file", "memory", "tool-output"])
+@pytest.mark.parametrize("kind", [
+    "file", "memory", "tool-output", "connector-output", "browser-state", "routine",
+])
 def test_taint_fails_closed_on_untagged_subject(kind):
     result = taint_check.evaluate(_candidate(references=[
         {"kind": "thread", "id": "thread-1"},
@@ -498,3 +504,269 @@ def test_redactor_cli_prints_a_valid_envelope(tmp_path):
     envelope = json.loads(proc.stdout)
     _validator(_load("schemas/clip-envelope.json")).validate(envelope)
     assert envelope["payload_sha256"] == redactor.payload_sha256(envelope["payload"])
+
+
+def test_schema_accepts_context_telemetry_and_agentic_windows():
+    validator = _validator(_load("schemas/clip-envelope.json"))
+    doc = _load("examples/mechanics-only.json")
+    doc["mechanics"] = dict(doc["mechanics"])
+    doc["mechanics"].update({
+        "thread_turn_count": 80,
+        "compaction_count": 2,
+        "approx_context_tokens": 1000,
+        "constraint_age_turns": 15,
+    })
+    validator.validate(doc)
+    doc["mechanics"]["approx_context_tokens"] = "about 1000"
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(doc)
+
+    doc = _load("examples/mechanics-only.json")
+    doc["window"] = {
+        "turns_included": 0,
+        "trigger": "user_bug_report",
+        "run_kind": "routine_wake",
+        "tool_steps_included": 24,
+    }
+    validator.validate(doc)
+    doc["window"]["run_kind"] = "background_run"
+    validator.validate(doc)
+    doc["window"]["tool_steps_included"] = 25
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(doc)
+    doc["window"]["tool_steps_included"] = 24
+    doc["window"]["run_kind"] = "interactive"
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(doc)
+    doc["window"].pop("run_kind")
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(doc)
+
+    shareable = _load("examples/drift-clip.json")
+    shareable["window"] = dict(shareable["window"])
+    shareable["window"]["turns_included"] = 0
+    shareable["window"]["turn_ids"] = []
+    shareable["window"]["run_kind"] = "background_run"
+    shareable["payload"] = dict(shareable["payload"])
+    shareable["payload"]["turns"] = []
+    validator.validate(shareable)
+    shareable["window"]["turns_included"] = 4
+    shareable["window"]["turn_ids"] = ["t_201", "t_202", "t_203", "t_204"]
+    shareable["window"]["run_kind"] = "interactive"
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(shareable)
+
+
+def test_turn_cap_and_tool_step_cap_are_independent():
+    assert taint_check.evaluate(_candidate(window=_window(6, tool_steps_included=24)))["passed"]
+    over_steps = taint_check.evaluate(_candidate(window=_window(6, tool_steps_included=25)))
+    assert over_steps["blocked_by_invariant"] == "bounded-window"
+    over_turns = taint_check.evaluate(_candidate(window=_window(7, tool_steps_included=1)))
+    assert over_turns["blocked_by_invariant"] == "bounded-window"
+
+
+@pytest.mark.parametrize("run_kind", ["routine_wake", "background_run"])
+def test_agentic_window_may_include_zero_turns(run_kind):
+    result = taint_check.evaluate(_candidate(window=_window(0, run_kind=run_kind, tool_steps_included=1)))
+    assert result["passed"] is True
+    assert result["taint_check"]["private_refs_in_payload"] == 0
+
+
+def test_interactive_window_rejects_zero_turns():
+    for window in (_window(0), _window(0, run_kind="interactive")):
+        result = taint_check.evaluate(_candidate(window=window))
+        assert result["blocked_by_invariant"] == "bounded-window"
+        assert result["taint_check"] is None
+
+
+def test_agentic_window_rejects_a_non_user_trigger():
+    window = _window(0, run_kind="background_run", trigger="routine_wake")
+    result = taint_check.evaluate(_candidate(window=window))
+    assert result["blocked_by_invariant"] == "bounded-window"
+    assert any("explicit user action" in problem for problem in result["problems"])
+
+
+def test_connector_and_browser_do_not_inherit_a_looser_tier():
+    policy = _policy(
+        tier="clip-shareable",
+        inherit=True,
+        subject={"kind": "workspace", "id": "ws"},
+    )
+    _validator(_load("schemas/scope-policy.json")).validate(policy)
+    shared_file = taint_check.evaluate({
+        "policy": policy,
+        "window": _window(1),
+        "references": [{"kind": "file", "id": "README.md"}],
+        "export_tier": "clip-shareable",
+    })
+    assert shared_file["passed"] is True
+    for kind, subject_id in (("connector-output", "slack"), ("browser-state", "active-tab")):
+        tainted = taint_check.evaluate({
+            "policy": policy,
+            "window": _window(1),
+            "references": [{"kind": kind, "id": subject_id}],
+            "export_tier": "clip-shareable",
+        })
+        assert tainted["passed"] is False
+        assert tainted["blocked_by_invariant"] == "taint-propagation"
+        assert tainted["taint_check"] is None
+
+
+def test_user_override_can_raise_a_connector():
+    policy = _policy(
+        tier="clip-shareable",
+        inherit=True,
+        subject={"kind": "workspace", "id": "ws"},
+        overrides=[_override("connector-output", "slack", "clip-shareable", previous="private")],
+    )
+    result = taint_check.evaluate({
+        "policy": policy,
+        "window": _window(1),
+        "references": [{"kind": "connector-output", "id": "slack"}],
+        "export_tier": "clip-shareable",
+    })
+    assert result["passed"] is True
+    assert result["taint_check"]["effective_tier"] == "clip-shareable"
+    assert result["taint_check"]["private_refs_in_payload"] == 0
+
+
+def test_redactor_uses_typed_stubs_for_connector_and_browser():
+    connector_id = "slack:C123/msg-9"
+    connector_body = "Alice's board deck is attached"
+    browser_body = "https://bank.example/accounts/8841"
+    envelope = redactor.redact(_clip(references=[
+        {"kind": "thread", "id": "thread-1"},
+        {
+            "kind": "connector-output",
+            "id": connector_id,
+            "tier": "private",
+            "connector": "slack",
+            "redact": True,
+            "markers": [connector_body],
+        },
+        {
+            "kind": "browser-state",
+            "id": "tab-8841",
+            "tier": "private",
+            "redact": True,
+            "markers": [browser_body],
+        },
+    ], turns=[
+        {"index": 1, "role": "user", "content": f"Summarize {connector_id} and tab-8841."},
+        {"index": 2, "role": "assistant", "content": f"{connector_body}. Page was {browser_body}."},
+    ]))
+    _validator(_load("schemas/clip-envelope.json")).validate(envelope)
+    rendered = json.dumps(envelope)
+    assert connector_body not in rendered
+    assert browser_body not in rendered
+    assert connector_id not in rendered
+    assert "tab-8841" not in rendered
+    assert envelope["payload"]["turns"][0]["content"].count("[REDACTED_CONNECTOR: slack]") == 1
+    assert "[REDACTED_BROWSER_STATE]" in envelope["payload"]["turns"][0]["content"]
+    assert "[REDACTED_CONNECTOR: slack]" in envelope["payload"]["turns"][1]["content"]
+    assert "[REDACTED_BROWSER_STATE]" in envelope["payload"]["turns"][1]["content"]
+    assert envelope["taint_check"]["private_refs_seen"] == 2
+    assert envelope["taint_check"]["private_refs_redacted"] == 2
+    assert envelope["taint_check"]["private_refs_in_payload"] == 0
+    assert envelope["scope_tier"] == "clip-shareable"
+
+
+def test_redactor_preserves_context_telemetry_on_mechanics_only():
+    secret = "proofs/unpublished-lemma.md"
+    telemetry = {
+        "thread_turn_count": 140,
+        "compaction_count": 3,
+        "approx_context_tokens": 180000,
+        "constraint_age_turns": 96,
+    }
+    envelope = redactor.redact(_clip(
+        scope_tier="mechanics-only",
+        mechanics={
+            "dropped_constraints": ["constraint_1"],
+            "tool_sequence": [{"step": 1, "kind": "file_read", "status": "ok"}],
+            "retry_count": 0,
+            "model_id": "example-model",
+            "client_version": "0.1.0",
+            **telemetry,
+        },
+        references=[
+            {"kind": "thread", "id": "thread-1"},
+            {"kind": "file", "id": secret, "tier": "private", "markers": ["unpublished lemma"]},
+        ],
+        turns=[
+            {"index": 1, "role": "user", "content": f"Quote {secret} in the reply."},
+            {"index": 2, "role": "assistant", "content": "The unpublished lemma says the proof is sealed."},
+        ],
+    ))
+    _validator(_load("schemas/clip-envelope.json")).validate(envelope)
+    assert envelope["payload"] == "[REDACTED_AT_BOUNDARY]"
+    assert envelope["payload_sha256"] is None
+    for key, value in telemetry.items():
+        assert envelope["mechanics"][key] == value
+    rendered = json.dumps(envelope)
+    assert secret not in rendered
+    assert "unpublished lemma" not in rendered
+
+
+def test_redactor_accepts_a_zero_turn_background_run():
+    envelope = redactor.redact(_clip(
+        turns=[],
+        summary="Background run stopped after the tool trace.",
+        window={
+            "turns_included": 0,
+            "turn_ids": [],
+            "includes_tool_trace": True,
+            "trigger": "user_disengagement_flag",
+            "failure_tag": "tool_error",
+            "run_kind": "background_run",
+            "tool_steps_included": 3,
+        },
+    ))
+    _validator(_load("schemas/clip-envelope.json")).validate(envelope)
+    assert envelope["window"]["run_kind"] == "background_run"
+    assert envelope["window"]["turns_included"] == 0
+    assert envelope["window"]["tool_steps_included"] == 3
+    assert envelope["payload"]["turns"] == []
+    assert envelope["payload_sha256"] == redactor.payload_sha256(envelope["payload"])
+
+
+def test_clip_demo_runs_the_full_loop():
+    ledger_before = (ROOT / "examples" / "ledger.jsonl").read_bytes()
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "reference" / "clip_demo.py")],
+        check=False, capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert (ROOT / "examples" / "ledger.jsonl").read_bytes() == ledger_before
+    assert "taint_check: blocked by taint-propagation" in proc.stdout
+    assert "receipt_sha256:" in proc.stdout
+    assert "entries OK" in proc.stdout
+    ledger_line = next(line for line in proc.stdout.splitlines() if line.startswith("ledger: "))
+    ledger_path = Path(ledger_line.split("ledger: ", 1)[1].strip())
+    count, problems = verify_ledger.verify(ledger_path)
+    assert problems == []
+    assert count == 2
+    lines = ledger_path.read_bytes().splitlines()
+    entries = [json.loads(line) for line in lines]
+    assert entries[0]["entry_type"] == "blocked"
+    assert entries[0]["blocked_by_invariant"] == "taint-propagation"
+    assert entries[0]["prev_entry_sha256"] is None
+    export = entries[1]
+    assert export["entry_type"] == "export"
+    assert export["approved_by_user"] is True
+    assert hashlib.sha256(export["exported_bytes"].encode()).hexdigest() == export["envelope_sha256"]
+    assert export["envelope_sha256"] in proc.stdout
+    assert export["prev_entry_sha256"] == hashlib.sha256(lines[0]).hexdigest()
+    envelope = json.loads(export["exported_bytes"])
+    _validator(_load("schemas/clip-envelope.json")).validate(envelope)
+    assert envelope["window"]["run_kind"] == "routine_wake"
+    assert envelope["window"]["tool_steps_included"] == 4
+    assert envelope["mechanics"]["thread_turn_count"] == 48
+    assert envelope["mechanics"]["compaction_count"] == 2
+    assert envelope["mechanics"]["approx_context_tokens"] == 120000
+    assert envelope["mechanics"]["constraint_age_turns"] == 40
+    assert "[REDACTED_CONNECTOR: slack]" in export["exported_bytes"]
+    assert "[REDACTED_BROWSER_STATE]" in export["exported_bytes"]
+    assert clip_demo.CONNECTOR_MARKER not in export["exported_bytes"]
+    assert clip_demo.BROWSER_MARKER not in export["exported_bytes"]
+    assert "nothing transmitted" in proc.stdout
