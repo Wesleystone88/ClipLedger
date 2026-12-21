@@ -235,9 +235,9 @@ Entry types:
 | --- | --- |
 | `export` | An approved envelope left the client. Records `clip_id`, `recorded_at`, `destination`, `scope_tier`, `envelope_sha256`, `payload_sha256`, and the exact `exported_bytes`. |
 | `blocked` | Packaging or upload was refused by an invariant. Records `blocked_by_invariant`. Nothing left the client. |
-| `revocation` | The user recorded a revocation for a previous export. Records `revokes_entry_id`, `revoked: true`, and `revoked_at`. |
+| `revocation` | Append-only tombstone that withdraws an earlier export from further training use. Records `revokes_entry_id` (the target receipt), the same `clip_id` (the target clip), `revocation_reason`, `revoked: true`, and `revoked_at`. See §7.4. |
 
-Each entry carries `prev_entry_sha256`, the SHA-256 of the previous line's exact bytes (`null` for the first entry), forming a hash chain so that edits or removals can be detected.
+Each entry carries `prev_entry_sha256`, the SHA-256 of the previous line's exact bytes (`null` for the first entry), forming a hash chain so that edits or removals can be detected. Revocation tombstones are lines in that same chain. Recording one MUST append a line. It MUST NOT change the bytes of any earlier line.
 
 Transmission rules:
 
@@ -274,7 +274,34 @@ See [`examples/attributed-clip.json`](examples/attributed-clip.json) for a signe
 
 ### 7.4 Revocation
 
-A user MAY revoke a previously exported clip. The client appends a `revocation` ledger entry referencing the export, and MAY send a deletion request carrying the `clip_id` to the destination. Providers that honor ClipLedger SHOULD acknowledge revocation requests by `clip_id`. Whether and how a clip can be removed from already-trained models is an open question (§9).
+A user MAY withdraw a previously exported clip from further training use. Withdrawal is an append-only tombstone. The client MUST append a `revocation` entry and MUST NOT edit or delete the earlier `export` line. On that export, `revoked` stays `false`. The field is `true` only on the tombstone. The tombstone is one more link in the hash chain (§7.2).
+
+The tombstone names the receipt and the clip, and records why and when:
+
+| Field | Meaning |
+| --- | --- |
+| `revokes_entry_id` | Target receipt. The `entry_id` of an earlier `export` entry. |
+| `clip_id` | Target clip. The `clip_id` of that same export. This is the clip withdrawn from training. |
+| `revocation_reason` | Why the user withdrew it. A non-empty string of at most 500 characters. |
+| `revoked_at` | RFC 3339 timestamp of the withdrawal. |
+| `recorded_at` | RFC 3339 timestamp of this ledger append. It MAY equal `revoked_at`. |
+| `revoked` | MUST be `true` on the tombstone and `false` on `export` and `blocked` entries. |
+| `approved_by_user` | MUST be `true`. Recording a revocation is an explicit user action. |
+
+`exported_bytes` on a tombstone MUST be `null`, so the tombstone carries no second copy of the envelope. `destination` SHOULD name where the deletion request is sent. `envelope_sha256` and `payload_sha256` SHOULD copy the values from the target export so the withdrawn bytes stay identifiable.
+
+A conformant ledger MUST satisfy all of the following. [`reference/verify_ledger.py`](reference/verify_ledger.py) checks them.
+
+1. `revokes_entry_id` MUST name an `export` that already appears in the ledger. An unknown id, an id that appears only on a later line, or the id of a `blocked` entry or of another revocation is invalid.
+2. `clip_id` MUST equal the `clip_id` of that export.
+3. An export MUST have at most one revocation. A second tombstone with the same `revokes_entry_id` is a double revocation and is invalid.
+4. The **active** receipt set is every `export` that no valid revocation names. The **revoked** set is every export that a valid revocation names. `blocked` entries are not receipts: nothing left the client. They stay in the ledger and are reported separately.
+
+Each receipt is withdrawn on its own. A tombstone for one `entry_id` leaves every other export in the active set, including another export that carries the same `clip_id`.
+
+The client MAY send a deletion request carrying the `clip_id` to `destination`. Providers that honor ClipLedger SHOULD acknowledge the request by `clip_id` and SHOULD exclude that clip from training runs that have not yet consumed it. Revocation is a record and a request. It is not, by itself, deletion from weights that were already trained (§3.3, §9).
+
+[`examples/ledger.jsonl`](examples/ledger.jsonl) is a conformant chain: an export (`le_0001`), a blocked entry (`le_0002`), and a tombstone (`le_0003`) that withdraws `le_0001` with reason `Changed my mind` at `2026-12-21T17:00:00Z`. The export line is unchanged. After the tombstone, the active receipt set is empty and the revoked set is `le_0001`.
 
 ## 8. Six Normative Invariants & Failure Modes
 
