@@ -16,11 +16,17 @@ Receipt sets (export entries are receipts; blocked entries never left):
 verify() returns a VerifyResult that unpacks as (count, problems).
 The existing examples/ledger.jsonl stays valid: its one export is revoked.
 
+With --verify-sigs (SPEC 7.3), an export whose receipt carries Ed25519
+provenance is checked. Entries with no signature stay valid, so
+examples/ledger.jsonl verifies with or without the flag. --summary and
+--verify-sigs can be combined.
+
 Usage:
   python3 reference/verify_ledger.py examples/ledger.jsonl
   python3 reference/verify_ledger.py --summary examples/ledger.jsonl
+  python3 reference/verify_ledger.py --verify-sigs examples/ledger.jsonl
 """
-import hashlib, json, pathlib, sys
+import argparse, hashlib, json, pathlib, sys
 import jsonschema
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -44,7 +50,7 @@ class VerifyResult(tuple):
         return self
 
 
-def verify(path):
+def verify(path, verify_sigs=False, public_key=None):
     validator = jsonschema.Draft202012Validator(
         SCHEMA, format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
     raw_lines = pathlib.Path(path).read_bytes().split(b"\n")
@@ -77,6 +83,8 @@ def verify(path):
         prev_hash = hashlib.sha256(raw).hexdigest()
 
     active, revoked, blocked = _receipt_sets(parsed, problems)
+    if verify_sigs:
+        problems.extend(_signature_problems(parsed, public_key))
     return VerifyResult(len(raw_lines), problems, active, revoked, blocked)
 
 
@@ -126,29 +134,58 @@ def _find(parsed, entry_id):
     return None, None
 
 
-def main(argv):
-    args = list(argv[1:])
-    summary = False
-    if "--summary" in args:
-        args.remove("--summary")
-        summary = True
-    if len(args) != 1:
-        print(
-            "usage: python3 reference/verify_ledger.py [--summary] LEDGER.jsonl",
-            file=sys.stderr,
-        )
-        return 2
-    result = verify(args[0])
+def _signature_problems(entries, public_key):
+    try:
+        import sign_receipt
+    except ImportError as exc:
+        return [f"signature verification needs the cryptography package ({exc})"]
+    if public_key is not None and not isinstance(public_key, bytes):
+        try:
+            public_key = sign_receipt.load_public_key(public_key)
+        except sign_receipt.SignatureError as exc:
+            return [f"signature: {exc}"]
+    problems = []
+    for n, entry in enumerate(entries, 1):
+        if not entry:
+            continue
+        for item in sign_receipt.optional_signature_problems(entry, public_key=public_key):
+            problems.append(f"line {n}: {item}")
+    return problems
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Verify a ClipLedger JSONL ledger.")
+    parser.add_argument("path", help="ledger JSONL file")
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="list active, revoked, and blocked entry ids",
+    )
+    parser.add_argument(
+        "--verify-sigs",
+        action="store_true",
+        help="check Ed25519 provenance when an exported receipt has a signature",
+    )
+    parser.add_argument(
+        "--public-key",
+        help="expected Ed25519 public key file (PEM, raw 32 bytes, or ed25519: text)",
+    )
+    args = parser.parse_args(argv)
+    result = verify(
+        args.path,
+        verify_sigs=args.verify_sigs or bool(args.public_key),
+        public_key=args.public_key,
+    )
     count, problems = result
     if problems:
         print("\n".join(problems))
         return 1
-    print(f"{args[0]}: {count} entries OK")
+    print(f"{args.path}: {count} entries OK")
     print(
         f"receipts: {len(result.active)} active, "
         f"{len(result.revoked)} revoked, {len(result.blocked)} blocked"
     )
-    if summary:
+    if args.summary:
         for label, ids in (
             ("active", result.active),
             ("revoked", result.revoked),
@@ -159,4 +196,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(main())

@@ -285,6 +285,7 @@ Transmission rules:
 - `license`: license under which the payload is shared, for example `CC-BY-4.0-training-attribution`.
 - `signature`: `ed25519:` + base64url (no padding) Ed25519 signature.
 - `public_key`: `ed25519:` + base64url (no padding) raw 32-byte public key.
+- `key_id` (optional): lowercase hex SHA-256 of the raw 32-byte public key. It is not part of the signing input. When it is present, verifiers MUST reject the receipt if it is not that digest.
 - `signed_at`: RFC 3339 time of signing.
 
 `handoff` (§4.7) is not this object. A `mechanics-only` clip has `provenance` null and MAY still record which delegation forced the downgrade.
@@ -304,7 +305,9 @@ clipledger/0.1
 
 The signature MUST be created on the client before upload. Verifiers MUST recompute `payload_sha256` from `payload` (§6.4) before checking the signature. A valid signature proves the holder of the key approved that payload hash under that author ID and license. It does not by itself prove that the key belongs to the named account. Binding keys to accounts (for example, publishing the public key on the author's GitHub profile) is left to v0.2.
 
-See [`examples/attributed-clip.json`](examples/attributed-clip.json) for a signed example. Its key is derived from a public label for reproducibility and MUST NOT be used for real signing.
+[`reference/sign_receipt.py`](reference/sign_receipt.py) generates an Ed25519 keypair, signs a receipt, and signs each export envelope in a draft ledger. Signing recomputes `payload_sha256` from the Canonical JSON of `payload`, then signs the input above. On a draft ledger it rewrites `exported_bytes`, `envelope_sha256`, and the `prev_entry_sha256` chain so the chain commits to the signed bytes. [`reference/verify_ledger.py --verify-sigs`](reference/verify_ledger.py) checks a signature when one is present and accepts entries that have none, including [`examples/ledger.jsonl`](examples/ledger.jsonl).
+
+See [`examples/attributed-clip.json`](examples/attributed-clip.json) for a signed example. Its key is derived from a public label for reproducibility and MUST NOT be used for real signing. The example omits `key_id`.
 
 ### 7.4 Revocation
 

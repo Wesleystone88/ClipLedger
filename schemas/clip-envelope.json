@@ -370,12 +370,17 @@
             "signature": {
               "type": "string",
               "pattern": "^ed25519:[A-Za-z0-9_-]{86}$",
-              "description": "Ed25519 signature (base64url, no padding) over the signing input defined in SPEC.md section 6.3."
+              "description": "Ed25519 signature (base64url, no padding) over the signing input defined in SPEC.md section 7.3."
             },
             "public_key": {
               "type": "string",
               "pattern": "^ed25519:[A-Za-z0-9_-]{43}$",
               "description": "Raw 32-byte Ed25519 public key, base64url without padding."
+            },
+            "key_id": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$",
+              "description": "Optional lowercase hex SHA-256 of the raw 32-byte Ed25519 public key. Not part of the signing input. When present, verifiers MUST reject the receipt if this is not the digest of public_key. See SPEC.md section 7.3."
             },
             "signed_at": {
               "type": "string",

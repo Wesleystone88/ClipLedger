@@ -13,7 +13,7 @@ You flag one incident. A short window can leave the machine only after a client-
 ## Quickstart
 
 ```bash
-pip install "jsonschema[format]" pytest
+pip install "jsonschema[format]" pytest cryptography
 python3 reference/clip_demo.py
 ```
 
@@ -22,8 +22,25 @@ The demo needs no services and no credentials. It runs the whole loop in a temp 
 ```bash
 python3 scripts/validate_examples.py
 python3 reference/verify_ledger.py examples/ledger.jsonl
+python3 reference/verify_ledger.py --summary examples/ledger.jsonl
+python3 reference/verify_ledger.py --verify-sigs examples/ledger.jsonl
 pytest
 ```
+
+`cryptography` is what the optional Ed25519 tools import. An unsigned ledger still verifies. To sign a receipt with a key that stays on the client:
+
+```bash
+python3 reference/sign_receipt.py keygen --private author.pem --public author.pub
+python3 reference/sign_receipt.py sign examples/drift-clip.json \
+  --private-key author.pem \
+  --author-id github:example \
+  --license CC-BY-4.0 \
+  --signed-at 2026-12-21T16:06:00Z \
+  --out signed.json
+python3 reference/sign_receipt.py verify signed.json --public-key author.pub
+```
+
+`sign` also accepts a draft `ledger.jsonl`. It signs each export receipt, then rebuilds `envelope_sha256` and the hash chain over the exact bytes `verify_ledger.py` checks. The signature input is the seven-line string in [SPEC.md §7.3](SPEC.md#73-provenance-optional-required-for-attributed-open). `payload_sha256` is the canonical payload hash from [§6.4](SPEC.md#64-payload-hash). `key_id` is the hex SHA-256 of the raw public key and is not itself signed.
 
 `scripts/validate_examples.py` checks every schema and every example, including `examples/scope-policy.json` and `examples/ledger.jsonl`. To run the gate or the redactor on one candidate document:
 
@@ -60,7 +77,7 @@ Most AI products give you one switch: share *every* conversation for training, o
 
 1. **Default-private.** Every workspace, bot, file, thread, connector output, browser state, and routine starts as `private`.
 2. **Bounded clips.** When *you* flag a failure, only a short window is captured. Interactive chats are 1–6 turns. A routine wake or background run may have zero chat turns and at most 24 tool steps. The trigger is still your action. A routine finishing does not package a clip by itself.
-3. **Mechanics separated from payload.** Tool errors, retries, dropped constraints, and context-pressure counts are split from your content and redacted on your device. Private connector and browser references become `[REDACTED_CONNECTOR: <name>]` and `[REDACTED_BROWSER_STATE]`. Optional Ed25519 provenance binds `author_id`, `license`, and `payload_sha256`.
+3. **Mechanics separated from payload.** Tool errors, retries, dropped constraints, and context-pressure counts are split from your content and redacted on your device. Private connector and browser references become `[REDACTED_CONNECTOR: <name>]` and `[REDACTED_BROWSER_STATE]`. Optional Ed25519 provenance binds `author_id`, `license`, and `payload_sha256`, with the public key and an optional `key_id`.
 4. **Exact-byte receipts.** You see the exact bytes that would be sent. They are hashed and written to a local append-only ledger (`clip_id`, timestamp, SHA-256, exported bytes). Withdrawing a clip from further training appends a revocation tombstone. The tombstone names the earlier receipt (`revokes_entry_id`) and the same `clip_id`, and records `revocation_reason` and `revoked_at`. The earlier line is not edited.
 
 ## Flow
@@ -123,19 +140,21 @@ clipledger/
 ├── reference/
 │   ├── clip_builder.py       # Raw trace → taint, redact, clip, receipt, ledger append
 │   ├── clip_demo.py          # One-command loop: flag, taint, redact, receipt, ledger, verify
-│   ├── verify_ledger.py      # Verifies schema, hash chain, revocation targets, and active receipts
+│   ├── sign_receipt.py       # Optional Ed25519 keygen, receipt signing, and verification
+│   ├── verify_ledger.py      # Verifies schema, hash chain, tombstones, and optional signatures
 │   ├── taint_check.py        # Boundary taint gate: default-private, strictest-wins, window caps
 │   └── redactor.py           # Client-side mechanics/payload split, typed stubs, canonical hash
 ├── scripts/
 │   └── validate_examples.py  # Validates every example against Draft 2020-12
 └── tests/
     ├── test_clip_builder.py  # Builder: window caps, taint, redaction, ledger append
-    └── test_reference.py     # Schema, ledger, taint-gate, redactor, and demo tests
+    ├── test_reference.py     # Schema, ledger, taint-gate, redactor, and demo tests
+    └── test_sign_receipt.py  # Ed25519 keygen, sign, verify, and unsigned-ledger checks
 ```
 
-`examples/scope-policy.json` is a private workspace. Slack, the open browser tab, and a routine stay private. One thread is raised to `clip-shareable` by an explicit user override. `reference/taint_check.py` evaluates a candidate window against a policy like that one. Untagged subjects stay private, a private reference blocks payload upload, tiers are never raised silently, interactive windows are 1–6 turns, routine and background windows may be 0 turns, and tool traces cap at 24 steps. A handoff from a subagent or teammate bot joins that check. Private and mechanics-only sources tighten the parent clip, a clean handoff does not, and a chain of delegations stays strictest-wins. Clips with no `handoff` field are unchanged. `reference/redactor.py` splits mechanics from payload on the client and emits a schema-valid envelope. Mechanics-only exports keep the context-pressure counts and replace the payload with `[REDACTED_AT_BOUNDARY]`. Shareable exports hash the canonical payload and leave typed stubs where connector or browser content was removed. `reference/clip_builder.py` applies both tools to a raw trace such as `examples/raw-trace.json` and, when asked, appends the receipt to a local ledger.
+`examples/scope-policy.json` is a private workspace. Slack, the open browser tab, and a routine stay private. One thread is raised to `clip-shareable` by an explicit user override. `reference/taint_check.py` evaluates a candidate window against a policy like that one. Untagged subjects stay private, a private reference blocks payload upload, tiers are never raised silently, interactive windows are 1–6 turns, routine and background windows may be 0 turns, and tool traces cap at 24 steps. A handoff from a subagent or teammate bot joins that check. Private and mechanics-only sources tighten the parent clip, a clean handoff does not, and a chain of delegations stays strictest-wins. Clips with no `handoff` field are unchanged. `reference/redactor.py` splits mechanics from payload on the client and emits a schema-valid envelope. Mechanics-only exports keep the context-pressure counts and replace the payload with `[REDACTED_AT_BOUNDARY]`. Shareable exports hash the canonical payload and leave typed stubs where connector or browser content was removed. `reference/clip_builder.py` applies both tools to a raw trace such as `examples/raw-trace.json` and, when asked, appends the receipt to a local ledger. `reference/sign_receipt.py` can then attach Ed25519 provenance, and `reference/verify_ledger.py --verify-sigs` checks a signature when the exported receipt has one.
 
-`examples/ledger.jsonl` is the revocation example: one export (`le_0001`), one blocked entry (`le_0002`), and one tombstone (`le_0003`). The tombstone's `revokes_entry_id` is `le_0001`, its `clip_id` matches that export, `revocation_reason` is `Changed my mind`, and `revoked_at` is the withdrawal time. Line 1 still has `revoked: false`. `reference/verify_ledger.py` checks the hash chain across all three lines, rejects a target that is missing, later, not an export, or already revoked, and prints the active, revoked, and blocked sets. `--summary` lists the entry ids. For this file the active set is empty and the revoked receipt is `le_0001`. A ledger that has no tombstone still verifies: every export stays active.
+`examples/ledger.jsonl` is the revocation example: one export (`le_0001`), one blocked entry (`le_0002`), and one tombstone (`le_0003`). The tombstone's `revokes_entry_id` is `le_0001`, its `clip_id` matches that export, `revocation_reason` is `Changed my mind`, and `revoked_at` is the withdrawal time. Line 1 still has `revoked: false`. `reference/verify_ledger.py` checks the hash chain across all three lines, rejects a target that is missing, later, not an export, or already revoked, and prints the active, revoked, and blocked sets. `--summary` lists the entry ids. For this file the active set is empty and the revoked receipt is `le_0001`. A ledger that has no tombstone still verifies: every export stays active. `--verify-sigs` can be combined with `--summary`; this file has no signature, so both succeed.
 
 ## Open questions for v0.2
 

@@ -55,6 +55,7 @@ MECHANICS_KEYS = (
     "thread_turn_count", "compaction_count", "approx_context_tokens", "constraint_age_turns",
 )
 PROVENANCE_KEYS = ("author_id", "license", "signature", "public_key", "signed_at")
+PROVENANCE_OPTIONAL = ("key_id",)
 AGENTIC_RUNS = {"routine_wake", "background_run"}
 
 
@@ -361,7 +362,11 @@ def _provenance(scope, provenance):
     missing = [key for key in PROVENANCE_KEYS if key not in provenance]
     if missing:
         raise Rejection("client-side-redaction", [f"provenance is missing {', '.join(missing)}"])
-    return {key: provenance[key] for key in PROVENANCE_KEYS}
+    copied = {key: provenance[key] for key in PROVENANCE_KEYS}
+    for key in PROVENANCE_OPTIONAL:
+        if key in provenance:
+            copied[key] = provenance[key]
+    return copied
 
 
 def _envelope_handoff(candidate):
