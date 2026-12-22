@@ -168,38 +168,32 @@ def upsert_override(policy, override):
     return policy
 
 
-def resolve_subject_tier(policy, kind, subject_id, claimed=None):
-    """Best-effort local tier lookup used while recording. Fail closed."""
-    if claimed == "private":
+def resolve_subject_tier(policy, kind, subject_id, claimed=None, sha256=None):
+    """Authoritative local tier lookup. Containment matches ``taint_check``.
+
+    Inheritance applies only when the referenced subject is actually contained
+    in the policy parent. Unresolved, unknown, or unreadable subjects fail
+    closed to ``private``.
+    """
+    if not isinstance(policy, dict):
         return "private"
-    overrides = policy.get("overrides") or []
-    for override in reversed(overrides):
-        if not isinstance(override, dict):
-            continue
-        subject = override.get("subject") if isinstance(override.get("subject"), dict) else {}
-        if subject.get("kind") == kind and subject.get("id") == subject_id:
-            tier = override.get("tier")
-            resolved = tier if tier in RANK else "private"
-            if claimed in RANK and RANK[claimed] < RANK[resolved]:
-                return claimed
-            return resolved
-    parent = policy.get("subject") if isinstance(policy.get("subject"), dict) else {}
-    if parent.get("kind") == kind and parent.get("id") == subject_id:
-        tier = policy.get("tier") if policy.get("tier") in RANK else "private"
-        if claimed in RANK and RANK[claimed] < RANK[tier]:
-            return claimed
-        return tier
-    if kind in STRICT_PRIVATE_KINDS:
+    if kind not in SUBJECT_KINDS or not isinstance(subject_id, str) or not subject_id:
         return "private"
-    if policy.get("inherit") and policy.get("tier") in RANK:
-        tier = policy["tier"]
-        if claimed in RANK and RANK[claimed] < RANK[tier]:
-            return claimed
-        return tier
-    if claimed in RANK:
-        # A shareable claim without a user declaration is ignored; fail closed.
-        return "private" if claimed != "private" else "private"
-    return "private"
+    try:
+        from clipledger._reference import load_reference
+        load_reference()
+        from clipledger import _reference
+
+        ref = {"kind": kind, "id": subject_id}
+        if claimed is not None:
+            ref["tier"] = claimed
+        if sha256:
+            ref["sha256"] = sha256
+        item, _upgrade = _reference.taint_check._resolve_one(policy, ref, set())
+    except Exception:
+        return "private"
+    tier = item.get("tier") if isinstance(item, dict) else None
+    return tier if tier in RANK else "private"
 
 
 def handoff_chain_tier(hop):

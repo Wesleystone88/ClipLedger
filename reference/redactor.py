@@ -294,10 +294,31 @@ def _needles_for(candidate, requested):
             found.append(ref_id)
         for marker in ref.get("markers") or []:
             if isinstance(marker, str) and marker:
-                found.append(marker)
+                found.extend(_marker_needles(marker))
+        output = ref.get("output")
+        if isinstance(output, str) and output:
+            found.extend(_marker_needles(output))
         needles[ref_id] = found
         stubs[ref_id] = _stub_for(ref, subject)
     return needles, stubs
+
+
+def _marker_needles(marker):
+    """Needles for a private marker: the full text plus quoted excerpts.
+
+    Assistants often quote one line or sentence from a private file. Matching
+    only the entire marker would treat the reference as scrubbed while the
+    quoted secret remains in the payload.
+    """
+    found = []
+    if not isinstance(marker, str) or not marker:
+        return found
+    found.append(marker)
+    for line in marker.splitlines():
+        excerpt = line.strip()
+        if len(excerpt) >= 8 and excerpt not in found:
+            found.append(excerpt)
+    return found
 
 
 def _stub_for(ref, subject):
