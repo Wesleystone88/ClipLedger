@@ -9,6 +9,7 @@
 1. [Conventions](#1-conventions)
 2. [Motivation](#2-motivation)
 3. [Threat Model & Trust Boundary](#3-threat-model--trust-boundary)
+    - [3.5 Threat Model & Side-Channel Hardening](#35-threat-model--side-channel-hardening)
 4. [Four-Tier Scope Model & Taint Propagation](#4-four-tier-scope-model--taint-propagation)
 5. [Bounded Clip Capture](#5-bounded-clip-capture)
 6. [Mechanics vs. Payload Split & Redaction](#6-mechanics-vs-payload-split--redaction)
@@ -74,7 +75,7 @@ Outside the boundary are: the model provider, any training or feedback ingestion
 
 - A compromised client or device. If malware controls the client, it can bypass any client-side check.
 - A provider that uses data it received outside the terms the user agreed to. ClipLedger makes exports visible and attributable, but it does not technically prevent misuse after receipt. Revocation is a **record and a request**, not a guarantee of deletion from trained weights.
-- Information that mechanics alone can leak. Tool names, error classes, or constraint identifiers may hint at subject matter. Implementations SHOULD keep mechanics fields to controlled vocabularies (see §6.2).
+- Information that mechanics alone can leak. Tool names, error classes, or constraint identifiers may hint at subject matter. Implementations SHOULD keep mechanics fields to controlled vocabularies (see §6.2). Side-channel leakage from `mechanics-only` traces is specified in §3.5. Pattern redaction reduces accidental leakage; it does not make mechanics anonymous.
 - Re-identification from content the user chose to share at `clip-shareable` or `attributed-open`.
 
 ### 3.4 Trust assumptions
@@ -82,6 +83,89 @@ Outside the boundary are: the model provider, any training or feedback ingestion
 - The user can inspect the receipt preview and the local ledger.
 - The client's clock is good enough for ordering ledger entries. Timestamps are informational; the ledger hash chain (§7.2) provides ordering integrity.
 - For signed provenance, the author's private key stays on the client.
+
+### 3.5 Threat Model & Side-Channel Hardening
+
+This subsection is the privacy threat model for **`mechanics-only` traces** and for mechanics fields that ride along with a shareable clip. Replacing `payload` with `"[REDACTED_AT_BOUNDARY]"` removes the transcript. It does not, by itself, make the remaining envelope unlinkable or free of secrets. The adversary in this subsection already holds the exported envelope: a model provider, a feedback ingest, a network intermediary, or any later recipient. The adversary does not need the payload to learn from structure.
+
+ClipLedger's defense here is **client-side minimization and honest residual risk**, not a claim that mechanics are anonymous. Pattern matching and coarse buckets reduce accidental and opportunistic leakage. They do not stop a determined analyst who already knows the user's stack.
+
+#### 3.5.1 Assets and adversary
+
+Assets that `mechanics-only` is meant to keep inside the boundary:
+
+- user payload: prompts, replies, file contents, quoted connector or browser text, memories;
+- secrets that happen to appear in tool errors, stack traces, URLs, or nested argument objects;
+- identifying locators: file paths, internal hostnames, account ids, emails, phone numbers, IP addresses.
+
+The adversary's goals are to recover payload fragments, recover credentials, infer the unpublished subject, fingerprint the user's environment, or correlate several clips from the same client. ClipLedger assumes the client that builds the envelope is honest and uncompromised (§3.3). A compromised client can skip every check in this subsection.
+
+#### 3.5.2 Leakage vectors in mechanics-only traces
+
+| Vector | What can leak | Why the payload marker is not enough |
+| --- | --- | --- |
+| Tool names and custom MCP server identifiers | Internal product names, vendor stack, sensitive domains (`payroll-acme`, `mcp.legal-hold.internal`) | `tool_sequence[].kind` is a controlled identifier, but a custom identifier can still name the system it talks to |
+| Parameter shapes, key names, and array lengths | Argument structure of a private API, presence of a `ssn` or `api_key` field, how many records a tool returned | Mechanics SHOULD omit raw parameters. If a client copies them, keys and lengths survive even when values are blanked |
+| Raw error strings and stack traces | File paths, query strings, request bodies, tokens printed by a failing library | `error_class` is capped at 128 characters and is otherwise free text. A traceback is payload |
+| Timing and latency | Cache hits, remote vs local tools, model size, which backend answered | Exact milliseconds are a fingerprint even when the tool name is generic |
+| File paths, URLs, hostnames, IPs, emails, account ids | Home directories, customer names in a path, internal hosts, cloud account numbers | These strings often appear in errors and traces rather than in chat turns |
+| High-entropy tokens | API keys, session cookies, JWTs, PEM blocks, URL-embedded passwords | A secret in `error_class` or `model_id` leaves even when every turn is redacted |
+| Token-count and message-length side channels | Approximate size of the private context, whether a long file was in the window | `approx_context_tokens`, `thread_turn_count`, `constraint_age_turns`, and `out_of_window_dropped` are counts by design (§6.2). Counts are not the text; they still describe the text |
+| Cross-clip correlation | Linking two `mechanics-only` exports from the same user, repo, or custom tool | Stable `model_id`, `client_version`, rare tool names, and unbucketed timings identify a client across incidents |
+
+`clip_id` and `captured_at` are required for the ledger and for revocation. They also distinguish clips. They are not anonymization handles.
+
+#### 3.5.3 Required mitigations
+
+A conformant client MUST apply the mechanics rules already in §6.2: controlled identifiers, counts rather than excerpts, and no payload text, file contents, or memory contents in `mechanics`.
+
+In addition, before a `mechanics-only` envelope is previewed:
+
+1. Mechanics strings MUST be scanned for high-confidence secrets: cloud access-key ids, GitHub tokens, `sk-` API keys, `Bearer` credentials, JWTs, PEM private-key blocks, and URL-embedded userinfo or secret query parameters. A match MUST be removed or replaced with a marker. If the client cannot scan, packaging MUST abort (Invariant 4).
+2. Mechanics strings MUST NOT retain absolute POSIX or Windows file paths, email addresses, phone numbers, IPv4 or IPv6 addresses, or internal hostnames. Relative subject ids that are private references are already refused when they appear in mechanics (§6.2).
+3. `error_class` MUST be an error category, not a traceback. Stack frames, source lines, and exception messages that quote arguments MUST be stripped on the client.
+4. Raw tool parameters, nested argument objects, and tool return bodies MUST NOT be copied into `mechanics`. Key names and array lengths of those objects are payload-adjacent and MUST stay inside the boundary.
+5. Custom MCP or plugin tool names that are not on the client's public vocabulary SHOULD be normalized or hashed before export when the user asks for side-channel hardening. The hashed form MUST still match the envelope's controlled-identifier pattern.
+
+Clients SHOULD offer the following **opt-in** hardening. These steps change the exported mechanics, so they MUST run before the exact-byte preview (§7.1). They MUST NOT run as a silent rewrite after the user approved a different byte string.
+
+- **Latency:** omit per-step timings, or replace them with coarse buckets (for example `<10ms`, `10-50ms`, `50-200ms`, `200-1000ms`, `1-5s`, `>=5s`). Exact milliseconds SHOULD NOT leave.
+- **Tool names:** keep a short public vocabulary (`file_read`, `edit`, `shell`, and similar) and replace any other `kind` with a stable generic label or a truncated hash.
+- **Errors:** replace a raw error or traceback with a short class name after secret and path scrubbing.
+- **Nested values:** walk dicts and lists and apply the same string scrubbers, so a secret hidden under `cause.headers.authorization` is not skipped.
+
+The reference redactor keeps its default `redact(candidate)` output unchanged for envelopes that already follow §6.2. Callers opt in with `harden=True`, or by calling the scrubbing helpers directly. Default packaging still refuses mechanics that contain the window's payload text or a private reference id.
+
+#### 3.5.4 What shareable payloads still expose
+
+At `clip-shareable` and `attributed-open` the user has chosen to send turn text. Span redaction and private-reference stubs (§6.3) remove marked secrets and private subjects. They do not automatically strip every email, path, or URL the user left in the approved turns. High-confidence secret patterns (keys, JWTs, PEM blocks, URL credentials) SHOULD still be scrubbed from shareable payload text, because a credential is rarely the bug report the user meant to send. Other PII in an approved payload is residual disclosure, not a mechanics side channel.
+
+#### 3.5.5 Non-goals
+
+ClipLedger does **not** claim to provide:
+
+- anonymity or unlinkability of the user, device, or workspace;
+- differential privacy, cover traffic, or padding of token counts;
+- protection against a recipient who already knows the user's tools and can read a rare `kind` as a fingerprint;
+- completeness of secret detection. A novel token format, a secret split across fields, or a low-entropy password will not match a pattern list;
+- server-side scrubbing. Any scan that happens after upload is outside the trust boundary (§3.1);
+- deletion of inferences a provider already drew from a previously exported clip.
+
+Calling a clip "mechanics-only" means the payload field is the boundary marker and the taint gate passed. It does not mean a forensic reader learns nothing.
+
+#### 3.5.6 Residual risks
+
+Even after the mitigations above, a recipient can still observe:
+
+- which public tool kinds ran, in which order, and whether they failed;
+- retry counts and coarse failure tags;
+- context-pressure counts, which distinguish a short chat from a long compacted thread;
+- `model_id` and `client_version`, which identify a product build;
+- coarse latency buckets, which still separate a local cache hit from a slow remote call;
+- hashed custom tool names, which stay stable across clips from the same client unless the client salts or rotates the hash;
+- anything the user later exports at a looser tier.
+
+These residues are accepted so a bug report can still be debugged. A user who cannot accept them should keep the clip `private` and send nothing. Implementations MUST NOT describe mechanics-only export as secret-free, anonymous, or side-channel-proof.
 
 ## 4. Four-Tier Scope Model & Taint Propagation
 
@@ -226,7 +310,7 @@ The split and all redaction MUST run on the client (Invariant 4). If the local r
 
 ### 6.2 Mechanics
 
-`mechanics` MAY include `dropped_constraints`, `tool_sequence` (step, kind, status, optional error class), `retry_count`, `model_id`, and `client_version`. These fields SHOULD use controlled identifiers rather than free text, so that user content cannot leak through them. Mechanics MUST NOT contain payload text, file contents, file paths that reveal private subject matter, or memory contents.
+`mechanics` MAY include `dropped_constraints`, `tool_sequence` (step, kind, status, optional error class), `retry_count`, `model_id`, and `client_version`. These fields SHOULD use controlled identifiers rather than free text, so that user content cannot leak through them. Mechanics MUST NOT contain payload text, file contents, file paths that reveal private subject matter, or memory contents. Side-channel leakage from these fields, and the mitigations for secrets, paths, timings, and custom tool names, are specified in §3.5.
 
 `mechanics` MAY also include zero-payload context-pressure fields, so a context-drift bug can be debugged after the payload is removed. Long threads, compactions, and routines make this the usual failure mode: a constraint stated many turns ago is gone, and the transcript is exactly what must not leave.
 
@@ -359,3 +443,4 @@ An implementation is **ClipLedger-conformant** only if it enforces all six invar
 2. **Multi-AI, file-backed prompt workflows.** When prompts and instructions are stored as files in a repository and read by several AI tools (for example, one assistant writes a prompt file and another coding agent reads and acts on it), how should those shared prompt files carry and propagate scope tiers across tools? Candidates include sidecar policy files, front-matter tier tags, and content-hash-pinned tier declarations (`subject.sha256` in the scope policy schema).
 3. **Key-to-account binding** for provenance signatures (§7.3).
 4. **Reference implementation.** A small taint-checker and redactor with tests showing that a private file referenced inside a shareable thread cannot leak into a clip payload.
+5. **Side-channel budget for mechanics.** §3.5 lists residual leaks that v0.1 accepts (tool order, counts, model id, coarse timings). v0.2 should decide which of those fields stay mandatory for debugging and which a client MAY omit. Salted tool-name hashes, latency omission defaults, and a public vocabulary for MCP `kind` values are open. Pattern redaction will remain incomplete; the spec should keep saying so.
