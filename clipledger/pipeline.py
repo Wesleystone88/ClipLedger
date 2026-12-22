@@ -341,6 +341,7 @@ def _sign_attributed(envelope, *, private_key, author_id, license, signed_at, pr
         }
         if current.get("key_id"):
             signed["provenance"]["key_id"] = current["key_id"]
+        _verify_reused_provenance(signed)
         _validate_envelope(signed)
         return signed
     if private_key is None:
@@ -366,6 +367,37 @@ def _sign_attributed(envelope, *, private_key, author_id, license, signed_at, pr
         envelope["taint_check"]["effective_tier"] = "attributed-open"
     _validate_envelope(envelope)
     return envelope
+
+
+def _verify_reused_provenance(envelope):
+    """Fail closed unless a reused signature matches the final payload.
+
+    Caller-supplied provenance is copied only after redaction. The signature
+    MUST be checked against that final canonical payload. Missing crypto, a
+    stale signature, or a payload that changed after signing all refuse the
+    export instead of emitting an unverified attributed-open envelope.
+    """
+    try:
+        signer = load_signer()
+    except ClipLedgerError as exc:
+        raise ClipLedgerError(
+            "reused provenance signature cannot be verified; "
+            "refusing attributed-open export"
+        ) from exc
+    payload = envelope.get("payload")
+    if isinstance(payload, dict):
+        load_reference()
+        from clipledger import _reference
+        digest = _reference.redactor.payload_sha256(payload)
+        if envelope.get("payload_sha256") != digest:
+            envelope["payload_sha256"] = digest
+    try:
+        signer.verify_envelope(envelope)
+    except signer.SignatureError as exc:
+        raise ClipLedgerError(
+            "reused provenance signature is not valid for the final payload: "
+            f"{exc}"
+        ) from exc
 
 
 def _validate_envelope(envelope):

@@ -310,7 +310,7 @@ The split and all redaction MUST run on the client (Invariant 4). If the local r
 
 ### 6.2 Mechanics
 
-`mechanics` MAY include `dropped_constraints`, `tool_sequence` (step, kind, status, optional error class), `retry_count`, `model_id`, and `client_version`. These fields SHOULD use controlled identifiers rather than free text, so that user content cannot leak through them. Mechanics MUST NOT contain payload text, file contents, file paths that reveal private subject matter, or memory contents. Side-channel leakage from these fields, and the mitigations for secrets, paths, timings, and custom tool names, are specified in §3.5.
+`mechanics` MAY include `dropped_constraints`, `tool_sequence` (step, kind, status, optional error class), `retry_count`, `model_id`, and `client_version`. These fields SHOULD use controlled identifiers rather than free text, so that user content cannot leak through them. Mechanics MUST NOT contain payload text, file contents, file paths that reveal private subject matter, memory contents, summaries, or meaningful excerpts of turns or tool outputs. A client MUST scan mechanics for complete payload strings and for distinctive line, sentence, n-gram, or window fragments of those strings, while ignoring short stop-word fragments that would false-positive on ordinary identifiers. `model_id` MUST match `^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$` and `client_version` MUST match `^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,63}$`. On a `mechanics-only` export, `error_class` MUST be a controlled category or exception class name, never a raw exception message or stack trace. Side-channel leakage from these fields, and the mitigations for secrets, paths, timings, and custom tool names, are specified in §3.5.
 
 `mechanics` MAY also include zero-payload context-pressure fields, so a context-drift bug can be debugged after the payload is removed. Long threads, compactions, and routines make this the usual failure mode: a constraint stated many turns ago is gone, and the transcript is exactly what must not leave.
 
@@ -355,6 +355,12 @@ Entry types:
 
 Each entry carries `prev_entry_sha256`, the SHA-256 of the previous line's exact bytes (`null` for the first entry), forming a hash chain so that edits or removals can be detected. Revocation tombstones are lines in that same chain. Recording one MUST append a line. It MUST NOT change the bytes of any earlier line.
 
+Appends MUST be serialized. A writer MUST take an exclusive lock on the ledger (for example `fcntl.flock` on POSIX, or an equivalent exclusive lock elsewhere), re-read the current tail and `prev_entry_sha256` **while holding that lock**, append one line, then flush and `fsync` the file. Computing the previous hash before the lock lets two writers chain from the same tail and fork the ledger.
+
+**Integrity boundary.** An unanchored local hash chain detects accidental edits, truncated lines, and removed entries: `verify_ledger.py` fails when a line's bytes no longer match the next `prev_entry_sha256`. It does **not** stop an attacker who can rewrite the ledger file from recomputing every later hash and presenting a new consistent chain. Concurrent appends without locking can likewise produce two lines that share one `prev_entry_sha256`. The chain is a tamper-evidence log for the honest client, not a substitute for an external witness.
+
+A client MAY keep an **external checkpoint** of the latest ledger tip: the SHA-256 of the last line's exact bytes, optionally signed with the same Ed25519 key used for provenance, and stored or published outside the JSONL file. A later verify MAY compare that checkpoint with the current tip. Checkpoints do not change the ledger line format, `prev_entry_sha256`, or the existing `verify_ledger.py` flags. [`reference/verify_ledger.py --expect-tip`](reference/verify_ledger.py) accepts a tip hash and fails when the file's current tip differs.
+
 Transmission rules:
 
 1. The client writes the `export` ledger entry **before** transmitting.
@@ -387,7 +393,7 @@ clipledger/0.1
 <signed_at>
 ```
 
-The signature MUST be created on the client before upload. Verifiers MUST recompute `payload_sha256` from `payload` (§6.4) before checking the signature. A valid signature proves the holder of the key approved that payload hash under that author ID and license. It does not by itself prove that the key belongs to the named account. Binding keys to accounts (for example, publishing the public key on the author's GitHub profile) is left to v0.2.
+The signature MUST be created on the client before upload. Verifiers MUST recompute `payload_sha256` from `payload` (§6.4) before checking the signature. A client that **reuses** a caller-supplied signature and public key MUST cryptographically verify that signature against the **final** post-redaction canonical payload before emitting an `attributed-open` envelope. If the signature is missing, malformed, stale, signed over a payload that redaction later changed, or if cryptographic verification is unavailable, the client MUST fail closed and MUST NOT export an unverified `attributed-open` clip. A valid signature proves the holder of the key approved that payload hash under that author ID and license. It does not by itself prove that the key belongs to the named account. Binding keys to accounts (for example, publishing the public key on the author's GitHub profile) is left to v0.2.
 
 [`reference/sign_receipt.py`](reference/sign_receipt.py) generates an Ed25519 keypair, signs a receipt, and signs each export envelope in a draft ledger. Signing recomputes `payload_sha256` from the Canonical JSON of `payload`, then signs the input above. On a draft ledger it rewrites `exported_bytes`, `envelope_sha256`, and the `prev_entry_sha256` chain so the chain commits to the signed bytes. [`reference/verify_ledger.py --verify-sigs`](reference/verify_ledger.py) checks a signature when one is present and accepts entries that have none, including [`examples/ledger.jsonl`](examples/ledger.jsonl).
 
