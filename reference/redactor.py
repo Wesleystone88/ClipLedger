@@ -340,7 +340,14 @@ def _reject_payload_in_mechanics(candidate, resolved, turns):
         if not isinstance(ref, dict):
             continue
         needles.extend(marker for marker in ref.get("markers") or [] if isinstance(marker, str) and marker)
-    _reject_mechanics_leak(candidate.get("mechanics"), _turn_texts(turns), needles)
+    payload_texts = _turn_texts(turns)
+    summary = candidate.get("summary")
+    if isinstance(summary, str) and summary:
+        payload_texts.append(summary)
+    for text in candidate.get("redact_texts") or []:
+        if isinstance(text, str) and text:
+            payload_texts.append(text)
+    _reject_mechanics_leak(candidate.get("mechanics"), payload_texts, needles)
 
 
 def _redact_summary(summary, texts, needles_by_id, stubs_by_id):
@@ -447,10 +454,98 @@ def _turn_texts(turns):
     return texts
 
 
-def _reject_mechanics_leak(mechanics, turn_texts, needles):
+_LEAK_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
+    "had", "has", "have", "he", "her", "his", "i", "if", "in", "into", "is",
+    "it", "its", "of", "on", "or", "our", "she", "so", "than", "that", "the",
+    "their", "them", "then", "there", "these", "they", "this", "to", "was",
+    "we", "were", "what", "when", "which", "who", "will", "with", "you",
+    "your",
+}
+_FRAGMENT_SPLIT = re.compile(r"[\n\r]+|(?<=[.!?])\s+")
+_WORD = re.compile(r"[A-Za-z0-9_./:-]+")
+
+
+def _mechanics_haystack(mechanics):
+    """Searchable text of every mechanics string, plus the JSON blob."""
+    parts = []
+
+    def walk(value):
+        if isinstance(value, str):
+            parts.append(value)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if isinstance(key, str):
+                    parts.append(key)
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(mechanics)
     blob = json.dumps(mechanics, ensure_ascii=False, sort_keys=True)
-    leaked = [text for text in turn_texts if len(text) >= 8 and text in blob]
-    leaked.extend(needle for needle in needles if needle and needle in blob)
+    parts.append(blob)
+    return "\n".join(parts)
+
+
+def _content_words(text):
+    return [
+        word.lower() for word in _WORD.findall(text)
+        if word.lower() not in _LEAK_STOPWORDS and len(word) >= 3
+    ]
+
+
+def _meaningful_fragment(text, *, minimum=12):
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if len(stripped) < minimum:
+        return False
+    return len(_content_words(stripped)) >= 2
+
+
+def _payload_fragments(texts):
+    """Full payload strings plus meaningful line, sentence, n-gram, and window excerpts."""
+    fragments = []
+    seen = set()
+
+    def add(item, *, minimum=8, require_content=False):
+        if not isinstance(item, str):
+            return
+        stripped = item.strip()
+        if len(stripped) < minimum:
+            return
+        if require_content and not _meaningful_fragment(stripped, minimum=minimum):
+            return
+        if stripped in seen:
+            return
+        seen.add(stripped)
+        fragments.append(stripped)
+
+    for text in texts:
+        if not isinstance(text, str) or not text:
+            continue
+        add(text, minimum=8)
+        for piece in _FRAGMENT_SPLIT.split(text):
+            add(piece, minimum=16, require_content=True)
+        words = _WORD.findall(text)
+        for size in (4, 3):
+            if len(words) < size:
+                continue
+            for index in range(len(words) - size + 1):
+                gram = " ".join(words[index:index + size])
+                add(gram, minimum=16, require_content=True)
+        compact = text.strip()
+        if len(compact) >= 32:
+            for index in range(0, len(compact) - 31, 8):
+                add(compact[index:index + 32], minimum=32, require_content=True)
+    return fragments
+
+
+def _reject_mechanics_leak(mechanics, turn_texts, needles):
+    haystack = _mechanics_haystack(mechanics)
+    leaked = [text for text in _payload_fragments(turn_texts) if text in haystack]
+    leaked.extend(needle for needle in needles if needle and needle in haystack)
     if leaked:
         raise Rejection("client-side-redaction", ["mechanics contain user payload or a private reference"])
 
@@ -505,6 +600,78 @@ def _reference_handoffs(candidate):
     return lifted or None
 
 
+_MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
+_CLIENT_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,63}$")
+_CONTROLLED_ERROR = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,63}$")
+_ERROR_CLASS_NAME = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Fault|Failure))\b"
+)
+
+
+def controlled_error_class(text):
+    """Map a raw error or traceback to a short controlled identifier."""
+    if text is None:
+        return None
+    if not isinstance(text, str):
+        text = str(text)
+    stripped = text.strip()
+    if not stripped:
+        return "error"
+    if _CONTROLLED_ERROR.fullmatch(stripped):
+        return stripped
+    sanitized = sanitize_error(stripped) or "error"
+    if isinstance(sanitized, str) and _CONTROLLED_ERROR.fullmatch(sanitized.strip()):
+        return sanitized.strip()
+    match = _ERROR_CLASS_NAME.search(sanitized or "") or _ERROR_CLASS_NAME.search(stripped)
+    if match and _CONTROLLED_ERROR.fullmatch(match.group(1)):
+        return match.group(1)
+    token = re.split(r"[^A-Za-z0-9_.:-]+", sanitized.strip(), maxsplit=1)[0]
+    if token and _CONTROLLED_ERROR.fullmatch(token):
+        return token
+    return "error"
+
+
+def _constrain_mechanics_metadata(mechanics):
+    """Refuse prose smuggled through model_id or client_version."""
+    if not isinstance(mechanics, dict):
+        return
+    model_id = mechanics.get("model_id")
+    if model_id is not None and (
+        not isinstance(model_id, str) or not _MODEL_ID.fullmatch(model_id)
+    ):
+        raise Rejection(
+            "client-side-redaction",
+            ["mechanics.model_id must be a controlled identifier"],
+        )
+    client_version = mechanics.get("client_version")
+    if client_version is not None and (
+        not isinstance(client_version, str) or not _CLIENT_VERSION.fullmatch(client_version)
+    ):
+        raise Rejection(
+            "client-side-redaction",
+            ["mechanics.client_version must be a controlled identifier"],
+        )
+
+
+def _sanitize_mechanics_only_errors(mechanics):
+    """Replace mechanics-only error strings with controlled categories."""
+    sequence = mechanics.get("tool_sequence") if isinstance(mechanics, dict) else None
+    if not isinstance(sequence, list):
+        return mechanics
+    cleaned = []
+    for step in sequence:
+        if not isinstance(step, dict):
+            cleaned.append(step)
+            continue
+        item = dict(step)
+        if "error_class" in item:
+            item["error_class"] = controlled_error_class(item.get("error_class"))
+        cleaned.append(item)
+    mechanics = dict(mechanics)
+    mechanics["tool_sequence"] = cleaned
+    return mechanics
+
+
 def _mechanics(candidate, *, harden=False):
     """Copy structural mechanics, including context-pressure counts, and nothing else."""
     raw = candidate.get("mechanics")
@@ -517,6 +684,9 @@ def _mechanics(candidate, *, harden=False):
     )
     if harden:
         copied = harden_mechanics(copied, already_scrubbed=True)
+    if candidate.get("scope_tier") == "mechanics-only":
+        copied = _sanitize_mechanics_only_errors(copied)
+    _constrain_mechanics_metadata(copied)
     return copied
 
 

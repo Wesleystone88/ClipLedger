@@ -25,6 +25,7 @@ Usage:
   python3 reference/verify_ledger.py examples/ledger.jsonl
   python3 reference/verify_ledger.py --summary examples/ledger.jsonl
   python3 reference/verify_ledger.py --verify-sigs examples/ledger.jsonl
+  python3 reference/verify_ledger.py --expect-tip <sha256> examples/ledger.jsonl
 """
 import argparse, hashlib, json, pathlib, sys
 import jsonschema
@@ -50,7 +51,21 @@ class VerifyResult(tuple):
         return self
 
 
-def verify(path, verify_sigs=False, public_key=None):
+def tip_sha256(path):
+    """SHA-256 of the last ledger line's exact bytes, or None if empty.
+
+    This is the value an external checkpoint records. It is not written
+    into the JSONL file, so existing ledger format stays unchanged.
+    """
+    raw_lines = pathlib.Path(path).read_bytes().split(b"\n")
+    if raw_lines and raw_lines[-1] == b"":
+        raw_lines.pop()
+    if not raw_lines:
+        return None
+    return hashlib.sha256(raw_lines[-1]).hexdigest()
+
+
+def verify(path, verify_sigs=False, public_key=None, expect_tip=None):
     validator = jsonschema.Draft202012Validator(
         SCHEMA, format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
     raw_lines = pathlib.Path(path).read_bytes().split(b"\n")
@@ -85,6 +100,10 @@ def verify(path, verify_sigs=False, public_key=None):
     active, revoked, blocked = _receipt_sets(parsed, problems)
     if verify_sigs:
         problems.extend(_signature_problems(parsed, public_key))
+    if expect_tip is not None:
+        actual = hashlib.sha256(raw_lines[-1]).hexdigest() if raw_lines else None
+        if actual != expect_tip:
+            problems.append("ledger tip does not match the expected checkpoint")
     return VerifyResult(len(raw_lines), problems, active, revoked, blocked)
 
 
@@ -170,11 +189,16 @@ def main(argv=None):
         "--public-key",
         help="expected Ed25519 public key file (PEM, raw 32 bytes, or ed25519: text)",
     )
+    parser.add_argument(
+        "--expect-tip",
+        help="fail unless the SHA-256 of the last ledger line equals this checkpoint",
+    )
     args = parser.parse_args(argv)
     result = verify(
         args.path,
         verify_sigs=args.verify_sigs or bool(args.public_key),
         public_key=args.public_key,
+        expect_tip=args.expect_tip,
     )
     count, problems = result
     if problems:

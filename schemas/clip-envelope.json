@@ -245,11 +245,15 @@
         },
         "model_id": {
           "type": "string",
-          "maxLength": 128
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$",
+          "description": "Controlled model identifier. Free prose MUST NOT be placed here."
         },
         "client_version": {
           "type": "string",
-          "maxLength": 64
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,63}$",
+          "description": "Controlled client version identifier. Free prose MUST NOT be placed here."
         },
         "thread_turn_count": {
           "type": "integer",

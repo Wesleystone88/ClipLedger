@@ -77,10 +77,22 @@ Usage:
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import re
 import secrets
 import sys
+import time
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None
 
 import jsonschema
 
@@ -222,6 +234,11 @@ def append_ledger(path, entry):
 
     Returns the entry that was written. Does not mutate ``entry``.
     Refuses a preview and an export the user has not approved.
+
+    Concurrent writers are serialized with an exclusive file lock. The
+    previous-line hash is re-read while that lock is held, then the new
+    line is flushed and ``os.fsync``'d so a crash cannot leave a torn
+    append that two processes both chained from the same tail.
     """
     path = pathlib.Path(path)
     if not isinstance(entry, dict):
@@ -230,16 +247,96 @@ def append_ledger(path, entry):
         raise BuildError("only an export or a blocked receipt can be appended")
     if entry.get("entry_type") == "export" and entry.get("approved_by_user") is not True:
         raise BuildError("refusing to append an export the user has not approved")
-    body = dict(entry)
-    body["prev_entry_sha256"] = ledger_prev_hash(path)
-    _require_ledger(body)
-    raw = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
-    existing = path.read_bytes() if path.exists() else b""
-    prefix = b"\n" if existing and not existing.endswith(b"\n") else b""
-    with path.open("ab") as handle:
-        handle.write(prefix + raw + b"\n")
+    with _ledger_lock(path):
+        with path.open("a+b") as handle:
+            _lock_handle(handle)
+            try:
+                handle.seek(0)
+                existing = handle.read()
+                body = dict(entry)
+                body["prev_entry_sha256"] = _prev_hash_from_bytes(existing)
+                _require_ledger(body)
+                raw = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                prefix = b"\n" if existing and not existing.endswith(b"\n") else b""
+                handle.seek(0, os.SEEK_END)
+                handle.write(prefix + raw + b"\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            finally:
+                _unlock_handle(handle)
     return body
+
+
+def _prev_hash_from_bytes(existing):
+    """SHA-256 of the last ledger line in ``existing``, or None."""
+    if not existing:
+        return None
+    raw_lines = existing.split(b"\n")
+    if raw_lines and raw_lines[-1] == b"":
+        raw_lines.pop()
+    if not raw_lines:
+        return None
+    return hashlib.sha256(raw_lines[-1]).hexdigest()
+
+
+class _ledger_lock:
+    """Exclusive cross-process lock for one ledger path."""
+
+    def __init__(self, path):
+        self.path = pathlib.Path(path)
+        self._sidecar_fd = None
+        self._sidecar_path = None
+
+    def __enter__(self):
+        if fcntl is not None or msvcrt is not None:
+            return self
+        self._sidecar_path = pathlib.Path(str(self.path) + ".lock")
+        deadline = time.time() + 30
+        while True:
+            try:
+                self._sidecar_fd = os.open(
+                    str(self._sidecar_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644,
+                )
+                os.write(self._sidecar_fd, str(os.getpid()).encode("ascii"))
+                return self
+            except FileExistsError:
+                if time.time() >= deadline:
+                    raise BuildError("timed out waiting for ledger lock")
+                time.sleep(0.01)
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._sidecar_fd is not None:
+            os.close(self._sidecar_fd)
+            self._sidecar_fd = None
+        if self._sidecar_path is not None:
+            try:
+                self._sidecar_path.unlink()
+            except OSError:
+                pass
+            self._sidecar_path = None
+        return False
+
+
+def _lock_handle(handle):
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        return
+    if msvcrt is not None:  # pragma: no cover - Windows
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+
+
+def _unlock_handle(handle):
+    if fcntl is not None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return
+    if msvcrt is not None:  # pragma: no cover - Windows
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
 
 
 def _require_trace(trace):
