@@ -7,9 +7,11 @@ Draft202012Validator.check_schema. Each example document is then validated
 with the format checker, which enforces date-time.
 
 JSON files are one document. JSON Lines files are one document per line.
-A raw agent trace (``trace_kind`` of ``agent-trace``, and no ``clip_id``,
-``policy_id``, or ``entry_id``) is an input for ``reference/clip_builder.py``,
-not a protocol document. It is shape-checked and is not matched to a schema.
+Python files in ``examples/`` (such as ``sdk_quickstart.py``) are runnable
+SDK samples, not protocol documents, and are skipped. A raw agent trace
+(``trace_kind`` of ``agent-trace``, and no ``clip_id``, ``policy_id``, or
+``entry_id``) is an input for ``reference/clip_builder.py``, not a protocol
+document. It is shape-checked and is not matched to a schema.
 Matching uses a field the schema requires, and ledger entries are tested
 first because those lines also carry clip_id:
 
@@ -152,6 +154,8 @@ def _files(directory, problems, label):
     for path in sorted(directory.iterdir()):
         if path.is_dir():
             problems.append(f"{label}/{path.name}: unexpected directory")
+            continue
+        if path.suffix == ".py":
             continue
         paths.append(path)
     if not paths:

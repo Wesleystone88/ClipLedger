@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clipledger"
+version = "0.1.0"
+description = "Drop-in Python SDK for ClipLedger clipledger/0.1 bounded disengagement clips"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [{ name = "Wesleystone88" }]
+keywords = ["clipledger", "llm", "agents", "privacy", "mcp"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Libraries",
+]
+dependencies = []
+
+[project.optional-dependencies]
+schema = ["jsonschema[format]>=4.0"]
+sign = ["cryptography>=41.0"]
+dev = ["jsonschema[format]>=4.0", "pytest>=7.0", "cryptography>=41.0"]
+
+[project.urls]
+Homepage = "https://github.com/Wesleystone88/ClipLedger"
+Documentation = "https://github.com/Wesleystone88/ClipLedger/blob/main/docs/SDK.md"
+
+[tool.setuptools.packages.find]
+include = ["clipledger*"]
+
+[tool.setuptools.package-data]
+clipledger = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

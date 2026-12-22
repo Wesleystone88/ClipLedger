@@ -29,6 +29,9 @@ jobs:
       - name: Run pytest
         run: pytest
 
+      - name: Run the SDK quickstart
+        run: python3 examples/sdk_quickstart.py
+
       - name: Verify the reference ledger
         run: python3 reference/verify_ledger.py examples/ledger.jsonl
 
