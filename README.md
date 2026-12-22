@@ -19,6 +19,13 @@ python3 reference/clip_demo.py
 
 The demo needs no services and no credentials. It runs the whole loop in a temp directory: flag a disengagement, taint-check it, redact connector and browser references, print the exact-byte receipt and SHA-256, append a hash-chained ledger, and verify that ledger with `reference/verify_ledger.py`. Nothing is uploaded.
 
+To instrument an existing agent, LLM, or MCP tool loop without hand-building JSON, use the drop-in Python SDK. The 5-minute pattern is in **[docs/SDK.md](docs/SDK.md)**:
+
+```bash
+pip install -e .
+python3 examples/sdk_quickstart.py
+```
+
 ```bash
 python3 scripts/validate_examples.py
 python3 reference/verify_ledger.py examples/ledger.jsonl
@@ -123,12 +130,15 @@ clipledger/
 ├── LICENSE                   # Apache License 2.0
 ├── README.md                 # This overview
 ├── SPEC.md                   # Formal v0.1 protocol specification
+├── pyproject.toml            # Installable clipledger SDK (stdlib runtime)
+├── clipledger/               # ClipLedgerSession, tool wrappers, ledger helpers
 ├── schemas/
 │   ├── scope-policy.json     # Workspace/file/thread/connector tier policy (JSON Schema 2020-12)
 │   ├── clip-envelope.json    # Bounded disengagement clip envelope (JSON Schema 2020-12)
 │   └── ledger-entry.json     # Local append-only receipt entry (JSON Schema 2020-12)
 ├── docs/
-│   └── index.html            # Browser playground for GitHub Pages
+│   ├── index.html            # Browser playground for GitHub Pages
+│   └── SDK.md                # 5-minute Python SDK integration
 ├── examples/
 │   ├── scope-policy.json     # Default-private workspace, connector/browser subjects, one user override
 │   ├── mechanics-only.json   # Redacted mechanics-only bug-report clip
@@ -137,7 +147,8 @@ clipledger/
 │   ├── handoff-clip.json     # mechanics-only clip tainted by a private multi-hop handoff
 │   ├── handoff-clean.json    # clip-shareable clip with a clean subagent and teammate handoff
 │   ├── ledger.jsonl          # Hash-chained local ledger: one export, one blocked, one revocation
-│   └── raw-trace.json        # Raw agent trace input for clip_builder.py
+│   ├── raw-trace.json        # Raw agent trace input for clip_builder.py
+│   └── sdk_quickstart.py     # Drop-in SDK loop: wrap a tool, export, verify, revoke
 ├── reference/
 │   ├── clip_builder.py       # Raw trace → taint, redact, clip, receipt, ledger append
 │   ├── clip_demo.py          # One-command loop: flag, taint, redact, receipt, ledger, verify
@@ -151,6 +162,7 @@ clipledger/
     ├── test_adversarial_redaction.py  # Secrets, nested JSON, paths, latency buckets, tool-name hashing
     ├── test_clip_builder.py  # Builder: window caps, taint, redaction, ledger append
     ├── test_reference.py     # Schema, ledger, taint-gate, redactor, and demo tests
+    ├── test_sdk.py           # SDK session, wrappers, taint, handoff, ledger, signing
     └── test_sign_receipt.py  # Ed25519 keygen, sign, verify, and unsigned-ledger checks
 ```
 
