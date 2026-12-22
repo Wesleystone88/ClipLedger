@@ -47,6 +47,7 @@ python3 reference/sign_receipt.py verify signed.json --public-key author.pub
 ```bash
 python3 reference/taint_check.py candidate.json
 python3 reference/redactor.py candidate.json
+python3 reference/redactor.py --harden candidate.json
 ```
 
 The candidate carries a `scope-policy` object, the clip `window`, and the referenced subjects. When the gate passes, `taint_check.py` prints the envelope's `taint_check` object. `redactor.py` prints the full envelope.
@@ -143,16 +144,17 @@ clipledger/
 │   ├── sign_receipt.py       # Optional Ed25519 keygen, receipt signing, and verification
 │   ├── verify_ledger.py      # Verifies schema, hash chain, tombstones, and optional signatures
 │   ├── taint_check.py        # Boundary taint gate: default-private, strictest-wins, window caps
-│   └── redactor.py           # Client-side mechanics/payload split, typed stubs, canonical hash
+│   └── redactor.py           # Client-side mechanics/payload split, secret scrubbing, optional side-channel hardening
 ├── scripts/
 │   └── validate_examples.py  # Validates every example against Draft 2020-12
 └── tests/
+    ├── test_adversarial_redaction.py  # Secrets, nested JSON, paths, latency buckets, tool-name hashing
     ├── test_clip_builder.py  # Builder: window caps, taint, redaction, ledger append
     ├── test_reference.py     # Schema, ledger, taint-gate, redactor, and demo tests
     └── test_sign_receipt.py  # Ed25519 keygen, sign, verify, and unsigned-ledger checks
 ```
 
-`examples/scope-policy.json` is a private workspace. Slack, the open browser tab, and a routine stay private. One thread is raised to `clip-shareable` by an explicit user override. `reference/taint_check.py` evaluates a candidate window against a policy like that one. Untagged subjects stay private, a private reference blocks payload upload, tiers are never raised silently, interactive windows are 1–6 turns, routine and background windows may be 0 turns, and tool traces cap at 24 steps. A handoff from a subagent or teammate bot joins that check. Private and mechanics-only sources tighten the parent clip, a clean handoff does not, and a chain of delegations stays strictest-wins. Clips with no `handoff` field are unchanged. `reference/redactor.py` splits mechanics from payload on the client and emits a schema-valid envelope. Mechanics-only exports keep the context-pressure counts and replace the payload with `[REDACTED_AT_BOUNDARY]`. Shareable exports hash the canonical payload and leave typed stubs where connector or browser content was removed. `reference/clip_builder.py` applies both tools to a raw trace such as `examples/raw-trace.json` and, when asked, appends the receipt to a local ledger. `reference/sign_receipt.py` can then attach Ed25519 provenance, and `reference/verify_ledger.py --verify-sigs` checks a signature when the exported receipt has one.
+`examples/scope-policy.json` is a private workspace. Slack, the open browser tab, and a routine stay private. One thread is raised to `clip-shareable` by an explicit user override. `reference/taint_check.py` evaluates a candidate window against a policy like that one. Untagged subjects stay private, a private reference blocks payload upload, tiers are never raised silently, interactive windows are 1–6 turns, routine and background windows may be 0 turns, and tool traces cap at 24 steps. A handoff from a subagent or teammate bot joins that check. Private and mechanics-only sources tighten the parent clip, a clean handoff does not, and a chain of delegations stays strictest-wins. Clips with no `handoff` field are unchanged. `reference/redactor.py` splits mechanics from payload on the client and emits a schema-valid envelope. Mechanics-only exports keep the context-pressure counts and replace the payload with `[REDACTED_AT_BOUNDARY]`. Shareable exports hash the canonical payload and leave typed stubs where connector or browser content was removed. Default packaging also scrubs high-confidence secrets from payload text and scrubs secrets, paths, emails, and addresses from mechanics strings. `--harden` is opt-in: it sanitizes error traces, hashes custom tool names, and PII-scrubs shareable payload text. Mechanics-only is not anonymity; residual leaks are listed in [SPEC.md §3.5](SPEC.md#35-threat-model--side-channel-hardening). `reference/clip_builder.py` applies both tools to a raw trace such as `examples/raw-trace.json` and, when asked, appends the receipt to a local ledger. `reference/sign_receipt.py` can then attach Ed25519 provenance, and `reference/verify_ledger.py --verify-sigs` checks a signature when the exported receipt has one.
 
 `examples/ledger.jsonl` is the revocation example: one export (`le_0001`), one blocked entry (`le_0002`), and one tombstone (`le_0003`). The tombstone's `revokes_entry_id` is `le_0001`, its `clip_id` matches that export, `revocation_reason` is `Changed my mind`, and `revoked_at` is the withdrawal time. Line 1 still has `revoked: false`. `reference/verify_ledger.py` checks the hash chain across all three lines, rejects a target that is missing, later, not an export, or already revoked, and prints the active, revoked, and blocked sets. `--summary` lists the entry ids. For this file the active set is empty and the revoked receipt is `le_0001`. A ledger that has no tombstone still verifies: every export stays active. `--verify-sigs` can be combined with `--summary`; this file has no signature, so both succeed.
 

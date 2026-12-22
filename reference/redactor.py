@@ -23,15 +23,30 @@ is copied onto the envelope: delegation provenance stays on a
 mechanics-only export, separate from authorship ``provenance``. It does
 not contact the network.
 
+Default ``redact(candidate)`` keeps the previous envelope bytes for
+inputs that already follow SPEC 6.2. High-confidence secrets in payload
+text (API keys, JWTs, PEM blocks, Bearer credentials, URL userinfo) are
+scrubbed. Mechanics strings are scrubbed for those secrets plus emails,
+phone numbers, IP addresses, absolute paths, and internal hostnames.
+``harden=True`` is opt-in side-channel hardening (SPEC 3.5): recursive
+PII scrubbing, error and traceback sanitization, custom tool-name
+hashing, and omission of exact latency fields. Hardening runs before
+the envelope is returned, so a later preview still hashes the bytes
+that would be sent.
+
+Helpers ``find_leaks``, ``scrub_text``, ``scrub_value``,
+``sanitize_error``, ``bucket_latency``, ``normalize_tool_name``, and
+``harden_mechanics`` are usable on their own.
+
 Candidate JSON includes the envelope fields (``clip_id``, ``captured_at``,
 ``scope_tier``, ``window``, ``mechanics``, optional ``provenance``), the
 user turns (``summary``, ``turns``), redaction instructions
 (``redact_spans``, ``redact_texts``, per-reference ``redact`` / ``markers``),
 and the same ``policy`` / ``references`` object ``taint_check.py`` reads.
 
-Usage: python3 reference/redactor.py candidate.json
+Usage: python3 reference/redactor.py [--harden] candidate.json
 """
-import hashlib, json, pathlib, re, sys
+import hashlib, json, math, pathlib, re, sys
 import jsonschema
 
 import taint_check
@@ -43,6 +58,14 @@ _ENVELOPE_VALIDATOR = jsonschema.Draft202012Validator(
 
 REDACTED_PAYLOAD = "[REDACTED_AT_BOUNDARY]"
 SPAN_MARKER = "[REDACTED]"
+SECRET_MARKER = "[REDACTED_SECRET]"
+PEM_MARKER = "[REDACTED_PEM]"
+EMAIL_MARKER = "[REDACTED_EMAIL]"
+PHONE_MARKER = "[REDACTED_PHONE]"
+IP_MARKER = "[REDACTED_IP]"
+PATH_MARKER = "[REDACTED_PATH]"
+URL_MARKER = "[REDACTED_URL]"
+HOST_MARKER = "[REDACTED_HOST]"
 BROWSER_STUB = "[REDACTED_BROWSER_STATE]"
 CONNECTOR_NAME = re.compile(r"^[a-z0-9_-]{1,64}$")
 WINDOW_KEYS = (
@@ -57,6 +80,71 @@ MECHANICS_KEYS = (
 PROVENANCE_KEYS = ("author_id", "license", "signature", "public_key", "signed_at")
 PROVENANCE_OPTIONAL = ("key_id",)
 AGENTIC_RUNS = {"routine_wake", "background_run"}
+PUBLIC_TOOL_KINDS = {
+    "file_read", "file_write", "edit", "shell", "search", "browser",
+    "connector", "memory_read", "memory_write", "mcp_call", "http",
+    "list_dir", "grep", "apply_patch",
+}
+LATENCY_KEYS = (
+    "latency_ms", "duration_ms", "elapsed_ms", "timing_ms", "latency", "duration",
+)
+LATENCY_BUCKETS = (
+    (10, "<10ms"),
+    (50, "10-50ms"),
+    (200, "50-200ms"),
+    (1000, "200-1000ms"),
+    (5000, "1-5s"),
+)
+_CONTROLLED_KIND = re.compile(r"^[a-z0-9_-]{1,64}$")
+_AWS_KEY = re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")
+_GITHUB_TOKEN = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})\b"
+)
+_SK_KEY = re.compile(r"\b(?:sk|xai)-[A-Za-z0-9_-]{16,}\b")
+_BEARER = re.compile(r"\bBearer\s+[A-Za-z0-9._\-+/=]{16,}", re.IGNORECASE)
+_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
+_PEM = re.compile(
+    r"-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----",
+    re.DOTALL,
+)
+_URL_USERINFO = re.compile(r"\b[a-z][a-z0-9+.-]*://[^/\s:]+:[^/\s@]+@[^\s]+", re.IGNORECASE)
+_SECRET_QUERY = re.compile(
+    r"([?&](?:api[_-]?key|access[_-]?token|auth(?:_token)?|token|secret|password|passwd|key)=)([^&\s]+)",
+    re.IGNORECASE,
+)
+_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s]+", re.IGNORECASE)
+_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_PHONE = re.compile(
+    r"(?<!\w)(?:\+\d{1,3}[-.\s]?)?(?:\(?\d{3}\)?[-.\s])\d{3}[-.\s]\d{4}(?!\w)"
+)
+_IPV4 = re.compile(
+    r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"
+)
+_IPV6 = re.compile(
+    r"\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b"
+    r"|\b(?:[0-9A-Fa-f]{1,4}:){1,7}:\b"
+    r"|\b(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}\b"
+    r"|\b(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}\b"
+)
+_POSIX_PATH = re.compile(
+    r"(?<![A-Za-z0-9:/])/(?:home|Users|usr|var|etc|opt|tmp|root|private|mnt|Volumes)"
+    r"(?:/[^\s\"'`]+)+"
+    r"|(?<![A-Za-z0-9:/])/(?:[A-Za-z0-9._-]+/){2,}[A-Za-z0-9._-]+"
+)
+_WINDOWS_PATH = re.compile(
+    r"\b[A-Za-z]:\\(?:[^\\/:*?\"<>|\s]+\\)*[^\\/:*?\"<>|\s]+"
+    r"|\\\\[A-Za-z0-9._-]+\\[^\s]+"
+)
+_INTERNAL_HOST = re.compile(
+    r"\b(?:[A-Za-z0-9-]+\.)+(?:internal|local|lan|corp|intranet|localhost)\b"
+    r"|\blocalhost\b",
+    re.IGNORECASE,
+)
+_HIGH_ENTROPY = re.compile(r"\b[A-Za-z0-9_\-+/=]{24,}\b")
+_STACKISH = re.compile(
+    r"Traceback \(most recent call last\)|^\s*File \".+\", line \d+|^\s*at \S+\(",
+    re.MULTILINE,
+)
 
 
 class Rejection(Exception):
@@ -79,8 +167,13 @@ def payload_sha256(payload):
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 
-def redact(candidate):
-    """Return a schema-valid envelope, or raise ``Rejection``."""
+def redact(candidate, *, harden=False):
+    """Return a schema-valid envelope, or raise ``Rejection``.
+
+    ``harden=False`` is the historical packaging path, plus secret and
+    mechanics-locator scrubbing that leaves SPEC 6.2 identifiers intact.
+    ``harden=True`` applies the opt-in side-channel steps in SPEC 3.5.
+    """
     if not isinstance(candidate, dict):
         raise Rejection("client-side-redaction", ["candidate must be an object"])
     scope = candidate.get("scope_tier")
@@ -94,23 +187,25 @@ def redact(candidate):
         raise Rejection("bounded-window", ["turns_included does not match the turn list"])
 
     if scope == "mechanics-only":
-        return _mechanics_only(candidate, turns or [])
-    return _shareable(candidate, scope, turns)
+        return _mechanics_only(candidate, turns or [], harden=harden)
+    return _shareable(candidate, scope, turns, harden=harden)
 
 
-def _mechanics_only(candidate, turns):
+def _mechanics_only(candidate, turns, *, harden=False):
     result = taint_check.evaluate(_gate_input(candidate, "mechanics-only", set()))
     if not result["passed"]:
         raise Rejection(result["blocked_by_invariant"], result["problems"])
     _reject_payload_in_mechanics(candidate, result["resolved"], turns)
-    return _envelope(candidate, result["taint_check"], REDACTED_PAYLOAD, None, None)
+    return _envelope(
+        candidate, result["taint_check"], REDACTED_PAYLOAD, None, None, harden=harden,
+    )
 
 
 def _agentic_zero_turn(window):
     return window.get("turns_included") == 0 and window.get("run_kind") in AGENTIC_RUNS
 
 
-def _shareable(candidate, scope, turns):
+def _shareable(candidate, scope, turns, *, harden=False):
     window = candidate.get("window") if isinstance(candidate.get("window"), dict) else {}
     if not isinstance(turns, list) or (len(turns) == 0 and not _agentic_zero_turn(window)):
         raise Rejection("bounded-window", ["a shareable clip needs the selected turns"])
@@ -146,7 +241,12 @@ def _shareable(candidate, scope, turns):
     if summary is not None:
         payload["summary"] = summary
     provenance = _provenance(scope, candidate.get("provenance"))
-    return _envelope(candidate, result["taint_check"], payload, payload_sha256(payload), provenance)
+    if harden:
+        payload = _harden_payload(payload)
+    return _envelope(
+        candidate, result["taint_check"], payload, payload_sha256(payload), provenance,
+        harden=harden,
+    )
 
 
 def _gate_input(candidate, export_tier, redacted_ids):
@@ -250,7 +350,9 @@ def _redact_summary(summary, texts, needles_by_id, stubs_by_id):
         raise Rejection("client-side-redaction", ["summary must be a string"])
     ranges = [span for text in texts if isinstance(text, str) for span in _find_ranges(summary, text, SPAN_MARKER)]
     ranges.extend(_needle_ranges(summary, needles_by_id, stubs_by_id))
-    return _apply_ranges(summary, ranges)
+    cleaned, count = _apply_ranges(summary, ranges)
+    cleaned, secret_spans = _scrub_payload_secrets(cleaned)
+    return cleaned, count + secret_spans
 
 
 def _redact_turns(turns, spans, texts, needles_by_id, stubs_by_id):
@@ -284,7 +386,8 @@ def _redact_turns(turns, spans, texts, needles_by_id, stubs_by_id):
             ranges.extend(_find_ranges(content, needle, SPAN_MARKER))
         ranges.extend(_needle_ranges(content, needles_by_id, stubs_by_id))
         content, count = _apply_ranges(content, ranges)
-        total += count
+        content, secret_spans = _scrub_payload_secrets(content)
+        total += count + secret_spans
         cleaned.append({"index": index, "role": turn["role"], "content": content})
     orphan = [index for index in by_index if index not in seen_indexes]
     if orphan:
@@ -402,15 +505,22 @@ def _reference_handoffs(candidate):
     return lifted or None
 
 
-def _mechanics(candidate):
+def _mechanics(candidate, *, harden=False):
     """Copy structural mechanics, including context-pressure counts, and nothing else."""
     raw = candidate.get("mechanics")
     if not isinstance(raw, dict):
         return {}
-    return {key: raw[key] for key in MECHANICS_KEYS if key in raw}
+    copied = {key: raw[key] for key in MECHANICS_KEYS if key in raw}
+    copied = scrub_value(
+        copied, secrets=True, pii=True, paths=True, urls=True, hosts=True, entropy=True,
+        url_mode="all",
+    )
+    if harden:
+        copied = harden_mechanics(copied, already_scrubbed=True)
+    return copied
 
 
-def _envelope(candidate, taint, payload, digest, provenance):
+def _envelope(candidate, taint, payload, digest, provenance, *, harden=False):
     window = candidate.get("window") if isinstance(candidate.get("window"), dict) else {}
     envelope = {
         "spec": "clipledger/0.1",
@@ -419,7 +529,7 @@ def _envelope(candidate, taint, payload, digest, provenance):
         "scope_tier": taint["effective_tier"],
         "taint_check": taint,
         "window": {key: window[key] for key in WINDOW_KEYS if key in window},
-        "mechanics": _mechanics(candidate),
+        "mechanics": _mechanics(candidate, harden=harden),
         "payload": payload,
         "payload_sha256": digest,
         "provenance": provenance,
@@ -434,12 +544,379 @@ def _envelope(candidate, taint, payload, digest, provenance):
     return envelope
 
 
+def find_leaks(
+    text,
+    *,
+    secrets=True,
+    pii=True,
+    paths=True,
+    urls=True,
+    hosts=True,
+    entropy=True,
+    url_mode="sensitive",
+):
+    """Return leak spans in ``text`` as ``{kind, start, end, match}`` dicts.
+
+    ``url_mode`` is ``sensitive`` (credentials, secret query values, internal
+    hosts) or ``all`` (every URL). Overlapping matches keep the earliest,
+    then the longest.
+    """
+    if not isinstance(text, str) or not text:
+        return []
+    found = []
+    if secrets:
+        found.extend(_spans(text, _PEM, "pem"))
+        found.extend(_spans(text, _URL_USERINFO, "url_credential"))
+        found.extend(_secret_query_spans(text))
+        found.extend(_spans(text, _AWS_KEY, "aws_key"))
+        found.extend(_spans(text, _GITHUB_TOKEN, "github_token"))
+        found.extend(_spans(text, _SK_KEY, "api_key"))
+        found.extend(_spans(text, _BEARER, "bearer"))
+        found.extend(_spans(text, _JWT, "jwt"))
+    if urls:
+        if url_mode == "all":
+            found.extend(_spans(text, _URL, "url"))
+        else:
+            found.extend(_sensitive_url_spans(text))
+    if pii:
+        found.extend(_spans(text, _EMAIL, "email"))
+        found.extend(_spans(text, _PHONE, "phone"))
+        found.extend(_spans(text, _IPV4, "ipv4"))
+        found.extend(_spans(text, _IPV6, "ipv6"))
+    if paths:
+        found.extend(_spans(text, _POSIX_PATH, "path"))
+        found.extend(_spans(text, _WINDOWS_PATH, "path"))
+    if hosts:
+        found.extend(_spans(text, _INTERNAL_HOST, "hostname"))
+    if entropy and secrets:
+        found.extend(_entropy_spans(text, found))
+    return _dedupe_spans(found)
+
+
+def scrub_text(
+    text,
+    *,
+    secrets=True,
+    pii=True,
+    paths=True,
+    urls=True,
+    hosts=True,
+    entropy=True,
+    url_mode="sensitive",
+):
+    """Replace detected leaks in ``text`` with typed markers."""
+    if not isinstance(text, str) or not text:
+        return text
+    leaks = find_leaks(
+        text, secrets=secrets, pii=pii, paths=paths, urls=urls, hosts=hosts,
+        entropy=entropy, url_mode=url_mode,
+    )
+    if not leaks:
+        return text
+    pieces = []
+    cursor = 0
+    for leak in leaks:
+        pieces.append(text[cursor:leak["start"]])
+        pieces.append(_marker_for(leak["kind"]))
+        cursor = leak["end"]
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
+def scrub_value(value, **options):
+    """Recursively scrub strings inside dicts, lists, and tuples."""
+    if isinstance(value, str):
+        return scrub_text(value, **options)
+    if isinstance(value, list):
+        return [scrub_value(item, **options) for item in value]
+    if isinstance(value, tuple):
+        return tuple(scrub_value(item, **options) for item in value)
+    if isinstance(value, dict):
+        cleaned = {}
+        for key, item in value.items():
+            clean_key = scrub_text(key, **options) if isinstance(key, str) else key
+            cleaned[clean_key] = scrub_value(item, **options)
+        return cleaned
+    return value
+
+
+def sanitize_error(text, *, limit=128):
+    """Turn a raw error or traceback into a short class string with leaks removed."""
+    if text is None:
+        return None
+    if not isinstance(text, str):
+        text = str(text)
+    if not text:
+        return text
+    if _STACKISH.search(text) or "\n" in text:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        chosen = lines[-1] if lines else "error"
+        for line in reversed(lines):
+            if re.match(r"^[A-Za-z_][\w.]*(?:Error|Exception|Fault|Failure)\b", line):
+                chosen = line
+                break
+        text = chosen
+    text = scrub_text(
+        text, secrets=True, pii=True, paths=True, urls=True, hosts=True, entropy=True,
+        url_mode="all",
+    )
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return "error"
+    if isinstance(limit, int) and limit > 0:
+        return text[:limit]
+    return text
+
+
+def bucket_latency(value_ms, *, omit=False):
+    """Map a latency in milliseconds to a coarse bucket, or omit it.
+
+    Returns ``None`` when ``omit`` is true or the value is missing.
+    Non-numeric values are omitted rather than echoed.
+    """
+    if omit or value_ms is None:
+        return None
+    if isinstance(value_ms, bool) or not isinstance(value_ms, (int, float)):
+        return None
+    if value_ms < 0:
+        return None
+    for ceiling, label in LATENCY_BUCKETS:
+        if value_ms < ceiling:
+            return label
+    return ">=5s"
+
+
+def normalize_tool_name(name, *, mode="passthrough"):
+    """Normalize a tool ``kind``.
+
+    ``passthrough`` returns ``name`` unchanged. ``generic`` maps names
+    outside ``PUBLIC_TOOL_KINDS`` to ``custom_tool``. ``hash`` maps those
+    names to ``tool_`` plus 12 hex chars of SHA-256. Public kinds stay
+    readable in every mode. The result matches ``^[a-z0-9_-]{1,64}$``
+    when the input does, or when mode is ``generic`` or ``hash``.
+    """
+    if not isinstance(name, str) or not name:
+        return name
+    if mode == "passthrough" or name in PUBLIC_TOOL_KINDS:
+        return name
+    if mode == "generic":
+        return "custom_tool"
+    if mode == "hash":
+        digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+        return f"tool_{digest}"
+    raise ValueError(f"unknown tool-name mode {mode!r}")
+
+
+def harden_mechanics(mechanics, *, tool_name_mode="hash", omit_latency=True, already_scrubbed=False):
+    """Opt-in side-channel hardening for a mechanics object.
+
+    Scrubs nested strings, sanitizes ``error_class``, hashes custom tool
+    kinds, and drops exact latency fields. Context-pressure counts and
+    public tool kinds are preserved.
+    """
+    if not isinstance(mechanics, dict):
+        return {}
+    body = dict(mechanics)
+    if not already_scrubbed:
+        body = scrub_value(
+            body, secrets=True, pii=True, paths=True, urls=True, hosts=True, entropy=True,
+            url_mode="all",
+        )
+    if omit_latency:
+        for key in LATENCY_KEYS:
+            body.pop(key, None)
+    sequence = body.get("tool_sequence")
+    if isinstance(sequence, list):
+        hardened = []
+        for step in sequence:
+            if not isinstance(step, dict):
+                continue
+            item = dict(step)
+            if omit_latency:
+                for key in LATENCY_KEYS:
+                    item.pop(key, None)
+            kind = item.get("kind")
+            if isinstance(kind, str):
+                item["kind"] = normalize_tool_name(kind, mode=tool_name_mode)
+                if not _CONTROLLED_KIND.fullmatch(item["kind"] or ""):
+                    item["kind"] = "custom_tool"
+            if "error_class" in item:
+                item["error_class"] = sanitize_error(item.get("error_class"))
+            hardened.append(item)
+        body["tool_sequence"] = hardened
+    for key in ("model_id", "client_version"):
+        if isinstance(body.get(key), str):
+            body[key] = scrub_text(
+                body[key], secrets=True, pii=True, paths=True, urls=True, hosts=True,
+                entropy=True, url_mode="all",
+            )
+    return body
+
+
+def _scrub_payload_secrets(text):
+    """Scrub high-confidence secrets from shareable payload text.
+
+    Returns ``(cleaned, span_count)``. Emails, paths, and ordinary URLs
+    stay, because a shareable clip is user-approved content (SPEC 3.5.4).
+    """
+    if not isinstance(text, str) or not text:
+        return text, 0
+    leaks = find_leaks(
+        text, secrets=True, pii=False, paths=False, urls=True, hosts=False, entropy=True,
+        url_mode="sensitive",
+    )
+    if not leaks:
+        return text, 0
+    pieces = []
+    cursor = 0
+    for leak in leaks:
+        pieces.append(text[cursor:leak["start"]])
+        pieces.append(_marker_for(leak["kind"]))
+        cursor = leak["end"]
+    pieces.append(text[cursor:])
+    return "".join(pieces), len(leaks)
+
+
+def _harden_payload(payload):
+    """PII-scrub a shareable payload after the default secret pass."""
+    if not isinstance(payload, dict):
+        return payload
+    extra = 0
+    turns = []
+    for turn in payload.get("turns") or []:
+        content = turn.get("content")
+        cleaned = scrub_text(
+            content, secrets=True, pii=True, paths=True, urls=True, hosts=True, entropy=True,
+            url_mode="all",
+        )
+        if cleaned != content:
+            extra += 1
+        turns.append({"index": turn["index"], "role": turn["role"], "content": cleaned})
+    hardened = {"turns": turns, "redacted_spans": payload.get("redacted_spans", 0) + extra}
+    if "summary" in payload:
+        summary = payload.get("summary")
+        cleaned = scrub_text(
+            summary, secrets=True, pii=True, paths=True, urls=True, hosts=True, entropy=True,
+            url_mode="all",
+        ) if isinstance(summary, str) else summary
+        if cleaned != summary:
+            hardened["redacted_spans"] += 1
+        hardened["summary"] = cleaned
+    return hardened
+
+
+def _spans(text, pattern, kind):
+    return [
+        {"kind": kind, "start": match.start(), "end": match.end(), "match": match.group(0)}
+        for match in pattern.finditer(text)
+    ]
+
+
+def _secret_query_spans(text):
+    found = []
+    for match in _SECRET_QUERY.finditer(text):
+        found.append({
+            "kind": "secret_query",
+            "start": match.start(2),
+            "end": match.end(2),
+            "match": match.group(2),
+        })
+    return found
+
+
+def _sensitive_url_spans(text):
+    found = []
+    for match in _URL.finditer(text):
+        url = match.group(0)
+        if _URL_USERINFO.search(url) or _SECRET_QUERY.search(url) or _INTERNAL_HOST.search(url):
+            found.append({
+                "kind": "url",
+                "start": match.start(),
+                "end": match.end(),
+                "match": url,
+            })
+    return found
+
+
+def _entropy_spans(text, already):
+    occupied = [(item["start"], item["end"]) for item in already]
+    found = []
+    for match in _HIGH_ENTROPY.finditer(text):
+        token = match.group(0)
+        if not _is_high_entropy(token):
+            continue
+        start, end = match.start(), match.end()
+        if any(start < other_end and end > other_start for other_start, other_end in occupied):
+            continue
+        found.append({"kind": "high_entropy", "start": start, "end": end, "match": token})
+    return found
+
+
+def _is_high_entropy(token):
+    if len(token) < 24 or token.startswith("[REDACTED"):
+        return False
+    if token.lower() in PUBLIC_TOOL_KINDS:
+        return False
+    hexish = all(char in "0123456789abcdefABCDEF" for char in token)
+    if hexish:
+        return len(token) >= 32
+    classes = (
+        any(char.islower() for char in token)
+        + any(char.isupper() for char in token)
+        + any(char.isdigit() for char in token)
+    )
+    if classes < 2:
+        return False
+    return _shannon(token) >= 3.8
+
+
+def _shannon(text):
+    if not text:
+        return 0.0
+    counts = {}
+    for char in text:
+        counts[char] = counts.get(char, 0) + 1
+    length = len(text)
+    return -sum((count / length) * math.log2(count / length) for count in counts.values())
+
+
+def _dedupe_spans(spans):
+    ordered = sorted(spans, key=lambda item: (item["start"], -(item["end"] - item["start"])))
+    kept = []
+    for span in ordered:
+        if span["end"] <= span["start"]:
+            continue
+        if kept and span["start"] < kept[-1]["end"]:
+            continue
+        kept.append(span)
+    return kept
+
+
+def _marker_for(kind):
+    return {
+        "pem": PEM_MARKER,
+        "email": EMAIL_MARKER,
+        "phone": PHONE_MARKER,
+        "ipv4": IP_MARKER,
+        "ipv6": IP_MARKER,
+        "path": PATH_MARKER,
+        "url": URL_MARKER,
+        "url_credential": URL_MARKER,
+        "hostname": HOST_MARKER,
+    }.get(kind, SECRET_MARKER)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        print("usage: python3 reference/redactor.py candidate.json", file=sys.stderr)
+    harden = False
+    args = sys.argv[1:]
+    if args[:1] == ["--harden"]:
+        harden = True
+        args = args[1:]
+    if len(args) != 1:
+        print("usage: python3 reference/redactor.py [--harden] candidate.json", file=sys.stderr)
         sys.exit(2)
     try:
-        envelope = redact(json.loads(pathlib.Path(sys.argv[1]).read_text()))
+        envelope = redact(json.loads(pathlib.Path(args[0]).read_text()), harden=harden)
     except Rejection as exc:
         print(json.dumps({
             "blocked_by_invariant": exc.blocked_by_invariant,
