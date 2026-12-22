@@ -14,7 +14,7 @@ from clipledger.adapters import (
     unpack_message,
 )
 from clipledger.errors import ClipBlocked, ClipLedgerError
-from clipledger.ledger import append_entry, find_export, revocation_entry
+from clipledger.ledger import append_entry, envelope_digest, find_export, revocation_entry
 from clipledger.pipeline import hop_markers, package_trace
 from clipledger.policy import (
     AGENTIC_RUNS,
@@ -59,6 +59,36 @@ class ClipResult:
     def raise_for_block(self):
         if not self.ok:
             raise ClipBlocked(self.blocked_by_invariant, self.problems, result=self)
+        return self
+
+
+@dataclass(frozen=True)
+class ClipPreview:
+    """Immutable preview of the exact envelope bytes a user may approve.
+
+    Approval must hash these bytes. Packaging is not re-run, so the receipt
+    commits to the same clip id, capture timestamp, and SHA-256 the user saw.
+    """
+
+    ok: bool
+    clip_id: str
+    envelope: dict | None
+    exported_bytes: str | None
+    envelope_sha256: str | None
+    receipt: dict
+    receipt_kind: str
+    blocked_by_invariant: str | None = None
+    problems: tuple = ()
+    dropped: dict | None = None
+    ledger_entry: dict | None = None
+    effective_tier: str = "private"
+    destination: str | None = None
+    recorded_at: str | None = None
+    payload_sha256: str | None = None
+
+    def raise_for_block(self):
+        if not self.ok:
+            raise ClipBlocked(self.blocked_by_invariant, list(self.problems), result=self)
         return self
 
 
@@ -340,11 +370,13 @@ class ClipLedgerSession:
                 self.policy, subject_body["kind"], subject_body["id"], claimed=claimed,
             )
             # Keep tool output off the mechanics path. Markers exist so a private
-            # excerpt quoted in a turn can be stripped before export.
-            if output_text and (
+            # excerpt quoted in a turn can be stripped before export. Unresolved
+            # subjects are private, so their full local output is retained.
+            private_material = (
                 resolved_tier == "private"
                 or subject_body["kind"] in ("connector-output", "browser-state")
-            ):
+            )
+            if output_text and private_material:
                 marker_list.append(output_text)
             if marker_list:
                 subject_body["markers"] = marker_list
@@ -354,8 +386,16 @@ class ClipLedgerSession:
                 body["connector"] = connector_name
                 subject_body["connector"] = connector_name
             body["subject"] = subject_body
-            if output_text and resolved_tier == "private":
+            if output_text:
+                # Keep the full local output so packaging can recover markers
+                # even if a later taint pass classifies the subject as private.
                 body["output"] = output_text
+            if resolved_subject.get("output_truncated") or (
+                isinstance(output, str) and output_text and output.strip() != output_text
+                and len(output.strip()) > len(output_text)
+            ):
+                body["output_truncated"] = True
+                subject_body["output_truncated"] = True
         elif markers or output is not None:
             marker_list = list(markers or [])
             output_text = stringify_output(output)
@@ -505,8 +545,8 @@ class ClipLedgerSession:
             "captured_at": self.captured_at or utc_now(),
             "run": run,
             "turns": [dict(turn) for turn in self.turns],
-            "tool_steps": [dict(step) for step in self.tool_steps],
-            "references": [dict(ref) for ref in self.references],
+            "tool_steps": [self._trace_tool_step(step) for step in self.tool_steps],
+            "references": [self._trace_reference(ref) for ref in self.references],
             "mechanics": mechanics,
             "handoff": [dict(hop) for hop in self.handoffs],
             "on_taint": self.on_taint,
@@ -537,6 +577,11 @@ class ClipLedgerSession:
     def disengage(self, **kwargs):
         """Flag a disengagement and export a bounded clip."""
         kwargs.setdefault("trigger", "user_disengagement_flag")
+        return self.export_clip(**kwargs)
+
+    def prepare_clip(self, **kwargs):
+        """Package an immutable preview. Nothing is appended or transmitted."""
+        kwargs["approve"] = False
         return self.export_clip(**kwargs)
 
     def export_clip(
@@ -609,10 +654,31 @@ class ClipLedgerSession:
         except ClipLedgerError:
             raise
 
+        clip_id = (packaged.get("envelope") or packaged["receipt"]).get("clip_id") or packaged["receipt"]["clip_id"]
+        effective = packaged["envelope"]["scope_tier"] if packaged.get("envelope") else "private"
+        if not approve and packaged["ok"]:
+            envelope = packaged.get("envelope") or {}
+            preview = ClipPreview(
+                ok=True,
+                clip_id=clip_id,
+                envelope=envelope,
+                exported_bytes=packaged.get("exported_bytes"),
+                envelope_sha256=packaged.get("envelope_sha256"),
+                receipt=dict(packaged["receipt"]),
+                receipt_kind="preview",
+                blocked_by_invariant=None,
+                problems=tuple(packaged.get("problems") or []),
+                dropped=packaged.get("dropped"),
+                effective_tier=effective,
+                destination=destination or self.destination,
+                recorded_at=packaged["receipt"].get("recorded_at"),
+                payload_sha256=envelope.get("payload_sha256"),
+            )
+            return self._finish(preview, append=append, approve=False, raise_on_block=raise_on_block)
+
         result = ClipResult(
             ok=packaged["ok"],
-            clip_id=(packaged.get("envelope") or packaged["receipt"]).get("clip_id")
-            or packaged["receipt"]["clip_id"],
+            clip_id=clip_id,
             envelope=packaged.get("envelope"),
             exported_bytes=packaged.get("exported_bytes"),
             envelope_sha256=packaged.get("envelope_sha256"),
@@ -621,11 +687,92 @@ class ClipLedgerSession:
             blocked_by_invariant=packaged.get("blocked_by_invariant"),
             problems=list(packaged.get("problems") or []),
             dropped=packaged.get("dropped"),
-            effective_tier=(
-                packaged["envelope"]["scope_tier"] if packaged.get("envelope") else "private"
-            ),
+            effective_tier=effective,
         )
         return self._finish(result, append=append, approve=approve, raise_on_block=raise_on_block)
+
+    def approve_preview(
+        self,
+        preview,
+        *,
+        approved_sha256,
+        entry_id=None,
+        recorded_at=None,
+        append=None,
+        raise_on_block=False,
+    ):
+        """Write an export receipt from immutable preview bytes.
+
+        ``approved_sha256`` must equal ``preview.envelope_sha256``, and those
+        bytes are hashed again before the receipt is written. The clip is not
+        rebuilt.
+        """
+        if not isinstance(preview, ClipPreview):
+            raise ClipLedgerError("approve_preview requires a ClipPreview")
+        if not preview.ok or not preview.exported_bytes or not preview.envelope_sha256:
+            result = ClipResult(
+                ok=False,
+                clip_id=preview.clip_id,
+                envelope=None,
+                exported_bytes=None,
+                envelope_sha256=None,
+                receipt=dict(preview.receipt),
+                receipt_kind=preview.receipt_kind or "blocked",
+                blocked_by_invariant=preview.blocked_by_invariant,
+                problems=list(preview.problems),
+                dropped=preview.dropped,
+                effective_tier="private",
+            )
+            return self._finish(result, append=append, approve=True, raise_on_block=raise_on_block)
+        if not isinstance(approved_sha256, str) or not approved_sha256:
+            raise ClipLedgerError("approved_sha256 is required")
+        digest = envelope_digest(preview.exported_bytes)
+        if approved_sha256 != preview.envelope_sha256 or digest != preview.envelope_sha256:
+            raise ClipLedgerError("approved_sha256 does not match the preview bytes")
+        if digest != approved_sha256:
+            raise ClipLedgerError("preview bytes do not match approved_sha256")
+
+        from clipledger._reference import load_reference
+        load_reference()
+        from clipledger import _reference
+
+        envelope = preview.envelope if isinstance(preview.envelope, dict) else None
+        if envelope is None:
+            raise ClipLedgerError("preview is missing the envelope")
+        payload_sha256 = preview.payload_sha256
+        if payload_sha256 is None:
+            payload_sha256 = envelope.get("payload_sha256")
+        recorded = recorded_at or preview.recorded_at or self.captured_at or utc_now()
+        destination = preview.destination or self.destination
+        try:
+            receipt = _reference.clip_builder._ledger_body(
+                entry_type="export",
+                clip_id=preview.clip_id,
+                entry_id=mint("le_", entry_id, ENTRY_ID),
+                recorded_at=recorded,
+                destination=destination,
+                scope_tier=envelope.get("scope_tier") or preview.effective_tier,
+                envelope_sha256=preview.envelope_sha256,
+                payload_sha256=payload_sha256,
+                exported_bytes=preview.exported_bytes,
+                approved=True,
+                blocked_by=None,
+            )
+            _reference.clip_builder._require_ledger(receipt)
+        except _reference.clip_builder.BuildError as exc:
+            raise ClipLedgerError(str(exc)) from exc
+        result = ClipResult(
+            ok=True,
+            clip_id=preview.clip_id,
+            envelope=envelope,
+            exported_bytes=preview.exported_bytes,
+            envelope_sha256=preview.envelope_sha256,
+            receipt=receipt,
+            receipt_kind="export",
+            dropped=preview.dropped,
+            effective_tier=envelope.get("scope_tier") or preview.effective_tier,
+        )
+        return self._finish(result, append=append, approve=True, raise_on_block=raise_on_block)
 
     def revoke_clip(
         self,
@@ -655,6 +802,46 @@ class ClipLedgerSession:
             entry_id=tombstone_id,
         )
         return append_entry(self.ledger_path, tombstone)
+
+    def _trace_tool_step(self, step):
+        body = dict(step)
+        subject = body.get("subject")
+        if isinstance(subject, dict):
+            subject = dict(subject)
+            body["subject"] = subject
+            resolved = resolve_subject_tier(
+                self.policy,
+                subject.get("kind"),
+                subject.get("id"),
+                claimed=subject.get("tier", body.get("tier")),
+                sha256=subject.get("sha256"),
+            )
+            output_text = body.get("output") if isinstance(body.get("output"), str) else None
+            markers = list(body.get("markers") or subject.get("markers") or [])
+            if resolved == "private" and output_text and output_text not in markers:
+                markers.append(output_text)
+            if markers:
+                body["markers"] = markers
+                subject["markers"] = markers
+        return body
+
+    def _trace_reference(self, ref):
+        body = dict(ref)
+        resolved = resolve_subject_tier(
+            self.policy,
+            body.get("kind"),
+            body.get("id"),
+            claimed=body.get("tier"),
+            sha256=body.get("sha256"),
+        )
+        if resolved == "private":
+            markers = list(body.get("markers") or [])
+            output_text = body.get("output") if isinstance(body.get("output"), str) else None
+            if output_text and output_text not in markers:
+                markers.append(output_text)
+            if markers:
+                body["markers"] = markers
+        return body
 
     def _next_turn_id(self):
         self._turn_seq += 1
@@ -701,8 +888,25 @@ class ClipLedgerSession:
             elif result.receipt_kind == "export" and not approve:
                 pass
             else:
-                result.ledger_entry = append_entry(self.ledger_path, result.receipt)
-                result.receipt = result.ledger_entry
+                written = append_entry(self.ledger_path, result.receipt)
+                if isinstance(result, ClipPreview):
+                    result = ClipResult(
+                        ok=result.ok,
+                        clip_id=result.clip_id,
+                        envelope=result.envelope,
+                        exported_bytes=result.exported_bytes,
+                        envelope_sha256=result.envelope_sha256,
+                        receipt=written,
+                        receipt_kind=result.receipt_kind,
+                        blocked_by_invariant=result.blocked_by_invariant,
+                        problems=list(result.problems),
+                        dropped=result.dropped,
+                        ledger_entry=written,
+                        effective_tier=result.effective_tier,
+                    )
+                else:
+                    result.ledger_entry = written
+                    result.receipt = written
         self._last_result = result
         if raise_on_block:
             result.raise_for_block()

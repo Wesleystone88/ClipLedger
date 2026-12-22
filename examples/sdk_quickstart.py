@@ -48,10 +48,10 @@ def main():
             constraint_age_turns=1,
         )
 
-        preview = session.disengage(
+        preview = session.prepare_clip(
+            trigger="user_disengagement_flag",
             failure_tag="context_drift",
             summary="The assistant dropped the 40-line constraint.",
-            approve=False,
         )
         if not preview.ok:
             print("blocked:", preview.blocked_by_invariant, preview.problems)
@@ -60,10 +60,9 @@ def main():
         print(f"scope_tier: {preview.envelope['scope_tier']}")
         print(f"turns_included: {preview.envelope['window']['turns_included']}")
 
-        exported = session.disengage(
-            failure_tag="context_drift",
-            summary="The assistant dropped the 40-line constraint.",
-            approve=True,
+        exported = session.approve_preview(
+            preview,
+            approved_sha256=preview.envelope_sha256,
         )
         if not exported.ok:
             print("blocked:", exported.blocked_by_invariant, exported.problems)

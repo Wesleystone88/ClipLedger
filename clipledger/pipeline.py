@@ -119,6 +119,16 @@ def package_trace(
         return builder._blocked(
             ctx, plan["blocked_by_invariant"], plan["problems"], bounded["dropped"],
         )
+    if plan["action"] == "share":
+        missing = builder.missing_redaction_material(
+            prepared["references"],
+            plan.get("redacted_ids") or [],
+            trace.get("redact_texts") or [],
+        )
+        if missing:
+            return builder._blocked(
+                ctx, "client-side-redaction", missing, bounded["dropped"],
+            )
 
     try:
         candidate = builder._candidate(trace, ctx, bounded, prepared["references"], plan)
