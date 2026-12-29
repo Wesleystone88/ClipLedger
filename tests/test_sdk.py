@@ -348,7 +348,11 @@ def test_tool_trace_caps_at_24_steps(tmp_path):
     session.record_turn("user", "Run many tools.")
     session.record_turn("assistant", "Ran them.")
     for index in range(26):
-        session.record_tool_call("file_read", subject={"kind": "file", "id": f"doc-{index}.md"})
+        session.record_tool_call(
+            "file_read",
+            subject={"kind": "file", "id": f"doc-{index}.md"},
+            output=f"doc {index} body",
+        )
     result = session.export_clip(approve=True, trigger="user_bug_report")
     assert result.ok, result.problems
     assert result.envelope["window"]["tool_steps_included"] == 24
@@ -366,13 +370,14 @@ def test_preview_is_not_appended_and_export_writes_a_verifiable_receipt(tmp_path
     assert preview.receipt["approved_by_user"] is False
     assert not (tmp_path / "ledger.jsonl").exists()
 
-    exported = session.disengage(
-        approve=True,
-        failure_tag="context_drift",
-        clip_id="cl_sdktest01",
+    exported = session.approve_preview(
+        preview,
+        approved_sha256=preview.envelope_sha256,
         entry_id="le_sdktest01",
         recorded_at="2026-12-21T18:41:00Z",
     )
+    assert exported.exported_bytes == preview.exported_bytes
+    assert exported.envelope_sha256 == preview.envelope_sha256
     assert exported.ok, exported.problems
     _validator("schemas/clip-envelope.json").validate(exported.envelope)
     _validator("schemas/ledger-entry.json").validate(exported.receipt)
@@ -479,7 +484,11 @@ def test_routine_run_may_export_zero_turns(tmp_path):
         destination="example-provider/clips",
     )
     session.raise_scope("clip-shareable", kind="routine", subject_id="nightly")
-    session.record_tool_call("file_read", subject={"kind": "file", "id": "README.md"})
+    session.record_tool_call(
+        "file_read",
+        subject={"kind": "file", "id": "README.md"},
+        output="readme notes",
+    )
     result = session.disengage(approve=True, failure_tag="tool_error")
     assert result.ok, result.problems
     assert result.envelope["window"]["turns_included"] == 0

@@ -44,12 +44,12 @@ def read_file(path):
 read_file("README.md")
 session.record_turn("assistant", "Wrote 80 lines and dropped the limit.")
 
-preview = session.disengage(failure_tag="context_drift", approve=False)
+preview = session.prepare_clip(failure_tag="context_drift")
 print(preview.exported_bytes)
 print(preview.envelope_sha256)
 
 # After the user accepts those exact bytes:
-receipt = session.disengage(failure_tag="context_drift", approve=True)
+receipt = session.approve_preview(preview, approved_sha256=preview.envelope_sha256)
 ```
 
 `disengage` and `export_clip` keep at most 6 chat turns and 24 tool steps. Older items are dropped and counted in `window.out_of_window_dropped`. Pass `strict_window=True` to abort instead of trimming.
@@ -96,6 +96,8 @@ session.record_handoff(
 
 The session tracks the strictest tier across the thread, tool subjects, connector output, browser state, and handoff chains. A private hop taints a shareable parent. A `mechanics-only` hop lowers the clip to `mechanics-only`. A clean handoff does not. Connector output and browser state stay private unless that subject has its own user override.
 
+Tier lookup uses the same containment rules as `reference/taint_check.py`. A `clip-shareable` thread does not inherit onto an unrelated file. Unresolved subjects stay `private`. Private tool output is kept in full as local redaction material; a truncated marker is never treated as proof that a quoted secret was removed. Duplicate references merge with strictest-wins.
+
 `on_taint` matches `clip_builder.py`:
 
 - `policy` (default): follow `taint_policy.private_ref_action`
@@ -104,9 +106,15 @@ The session tracks the strictest tier across the thread, tool subjects, connecto
 
 ## Receipts, ledger, and revocation
 
-`approve=False` returns a preview. Nothing is appended. `approve=True` writes an `export` receipt to the local hash-chained ledger **before** any transmission. This SDK does not upload.
+`prepare_clip()` (or `disengage(approve=False)` / `export_clip(approve=False)`) returns an immutable `ClipPreview` with the exact canonical envelope bytes and `envelope_sha256`. Nothing is appended. Show those bytes to the user. After they accept that hash, call `approve_preview(preview, approved_sha256=...)`. Approval re-hashes the preview bytes, refuses a mismatch or tampered payload, and writes an `export` receipt from those same bytes. It does not rebuild the clip. This SDK does not upload.
 
 ```python
+preview = session.disengage(failure_tag="context_drift", approve=False)
+# user reviews preview.exported_bytes and preview.envelope_sha256
+exported = session.approve_preview(
+    preview,
+    approved_sha256=preview.envelope_sha256,
+)
 session.revoke_clip(reason="Changed my mind")
 ```
 
@@ -137,6 +145,6 @@ Signing needs the `sign` extra (`cryptography`). The private key stays on the cl
 
 ## What the SDK does not do
 
-- It does not capture or package a clip until `disengage` or `export_clip`.
+- It does not capture or package a clip until `disengage`, `export_clip`, or `prepare_clip`.
 - It does not raise a tier because of an update, re-auth, or inheritance onto connector output or browser state.
 - It does not send bytes anywhere. Transmission stays in the host application, after the receipt hash is checked.

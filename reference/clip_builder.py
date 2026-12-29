@@ -188,6 +188,14 @@ def build(
         return _blocked(
             ctx, plan["blocked_by_invariant"], plan["problems"], bounded["dropped"],
         )
+    if plan["action"] == "share":
+        missing = missing_redaction_material(
+            prepared["references"],
+            plan.get("redacted_ids") or [],
+            trace.get("redact_texts") or [],
+        )
+        if missing:
+            return _blocked(ctx, "client-side-redaction", missing, bounded["dropped"])
 
     candidate = _candidate(trace, ctx, bounded, prepared["references"], plan)
     try:
@@ -543,6 +551,8 @@ def _gather_refs(trace, bounded, primary):
             "markers": _markers(step.get("markers"), subject.get("markers"), [step.get("output")]),
             "connector": step.get("connector") or subject.get("connector"),
             "sha256": subject.get("sha256"),
+            "output": step.get("output"),
+            "output_truncated": bool(step.get("output_truncated") or subject.get("output_truncated")),
         })
     for ref in trace.get("references") or []:
         if not isinstance(ref, dict):
@@ -558,9 +568,13 @@ def _gather_refs(trace, bounded, primary):
             "kind": subject["kind"],
             "id": subject["id"],
             "tier": ref.get("tier", subject.get("tier")),
-            "markers": _markers(ref.get("markers"), subject.get("markers")),
+            "markers": _markers(ref.get("markers"), subject.get("markers"), [ref.get("output"), subject.get("output")]),
             "connector": ref.get("connector") or subject.get("connector"),
             "sha256": subject.get("sha256"),
+            "output": ref.get("output") or subject.get("output"),
+            "output_truncated": bool(
+                ref.get("output_truncated") or subject.get("output_truncated")
+            ),
         })
     return _merge_refs(refs)
 
@@ -576,6 +590,23 @@ def _markers(*groups):
     return found
 
 
+def _merge_tier(current, incoming):
+    """Strictest-wins merge for duplicate reference tier claims.
+
+    Unknown or malformed tiers fail closed to ``private``. A missing claim
+    does not loosen a known claim.
+    """
+    if incoming is None:
+        return current if current is None or current in RANK else "private"
+    if incoming not in RANK:
+        return "private"
+    if current is None:
+        return incoming
+    if current not in RANK:
+        return "private"
+    return current if RANK[current] <= RANK[incoming] else incoming
+
+
 def _merge_refs(refs):
     merged = []
     index = {}
@@ -588,22 +619,94 @@ def _merge_refs(refs):
                 "markers": list(ref.get("markers") or []),
             }
             if ref.get("tier") is not None:
-                index[key]["tier"] = ref["tier"]
+                index[key]["tier"] = ref["tier"] if ref["tier"] in RANK else "private"
             if ref.get("connector"):
                 index[key]["connector"] = ref["connector"]
             if ref.get("sha256"):
                 index[key]["sha256"] = ref["sha256"]
+            if ref.get("output_truncated"):
+                index[key]["output_truncated"] = True
             merged.append(index[key])
             continue
         current = index[key]
         current["markers"].extend(ref.get("markers") or [])
-        if ref.get("tier") is not None and "tier" not in current:
-            current["tier"] = ref["tier"]
+        if ref.get("tier") is not None or "tier" in current:
+            merged_tier = _merge_tier(current.get("tier"), ref.get("tier"))
+            if merged_tier is not None:
+                current["tier"] = merged_tier
         if ref.get("connector") and "connector" not in current:
             current["connector"] = ref["connector"]
+        if ref.get("sha256") and "sha256" not in current:
+            current["sha256"] = ref["sha256"]
+        if ref.get("output_truncated"):
+            current["output_truncated"] = True
     for ref in merged:
         ref["markers"] = _dedupe(ref["markers"])
     return merged
+
+
+CONTENT_KINDS = {
+    "file", "tool-output", "memory", "prompt-file",
+    "connector-output", "browser-state", "directory",
+}
+
+
+def missing_redaction_material(references, redacted_ids, redact_texts=None):
+    """Fail closed when a private reference cannot be verified as removed.
+
+    Shareable packaging needs the local confidential text (markers or full
+    tool output) so the redactor can prove quoted secrets left the payload.
+    Truncated markers are never treated as complete.
+    """
+    problems = []
+    texts = [text for text in (redact_texts or []) if isinstance(text, str) and text]
+    by_id = {}
+    for ref in references or []:
+        if not isinstance(ref, dict) or not isinstance(ref.get("id"), str):
+            continue
+        by_id.setdefault(ref["id"], []).append(ref)
+    for ref_id in redacted_ids or []:
+        if not isinstance(ref_id, str) or not ref_id:
+            problems.append("private reference is missing an id; failing closed")
+            continue
+        group = by_id.get(ref_id) or []
+        markers = []
+        truncated = False
+        kinds = set()
+        for ref in group:
+            kinds.add(ref.get("kind"))
+            if ref.get("output_truncated") or ref.get("truncated"):
+                truncated = True
+            for marker in ref.get("markers") or []:
+                if isinstance(marker, str) and marker:
+                    markers.append(marker)
+            output = ref.get("output")
+            if isinstance(output, str) and output:
+                markers.append(output)
+        if truncated:
+            problems.append(
+                f"private reference {ref_id} has truncated redaction material; failing closed"
+            )
+            continue
+        if markers:
+            continue
+        if not group:
+            if texts:
+                continue
+            problems.append(
+                f"private reference {ref_id} is missing redaction material; failing closed"
+            )
+            continue
+        if kinds & CONTENT_KINDS or not kinds:
+            problems.append(
+                f"private reference {ref_id} is missing redaction material; failing closed"
+            )
+            continue
+        if "bot" in kinds and not texts:
+            problems.append(
+                f"private reference {ref_id} is missing redaction material; failing closed"
+            )
+    return problems
 
 
 def _dedupe(items):
@@ -630,6 +733,10 @@ def _outbound(ref):
     body = {"kind": ref["kind"], "id": ref["id"], "markers": list(ref.get("markers") or [])}
     if ref.get("connector"):
         body["connector"] = ref["connector"]
+    if ref.get("output_truncated"):
+        body["output_truncated"] = True
+    if isinstance(ref.get("output"), str) and ref["output"]:
+        body["output"] = ref["output"]
     return body
 
 

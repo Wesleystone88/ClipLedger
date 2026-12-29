@@ -7,12 +7,13 @@ JSON. The package has no required third-party runtime dependencies.
 
 from clipledger.errors import ClipBlocked, ClipLedgerError
 from clipledger.policy import TIERS, thread_policy, user_override
-from clipledger.session import ClipLedgerSession, ClipResult
+from clipledger.session import ClipLedgerSession, ClipPreview, ClipResult
 
 __all__ = [
     "ClipBlocked",
     "ClipLedgerError",
     "ClipLedgerSession",
+    "ClipPreview",
     "ClipResult",
     "TIERS",
     "thread_policy",
