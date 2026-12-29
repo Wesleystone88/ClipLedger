@@ -324,6 +324,10 @@ def load_private_key(source):
     if isinstance(source, Ed25519PrivateKey):
         return source
     data = _read_key_material(source)
+    # Raw seeds are 32 or 64 bytes and may contain whitespace bytes.
+    # Stripping those bytes first makes a valid key unloadable.
+    if len(data) in (32, 64) and not _textual_private_key(data):
+        return _key_from_raw(data, "raw private key")
     stripped = data.strip()
     if stripped.startswith(b"-----BEGIN"):
         try:
@@ -661,6 +665,23 @@ def _read_path(path):
         return path.read_bytes()
     except OSError as exc:
         raise SignatureError(f"cannot read {path} ({exc})") from exc
+
+
+def _textual_private_key(data):
+    """True when ``data`` is a PEM, ed25519:, hex, or base64 key encoding."""
+    stripped = data.strip()
+    if stripped.startswith(b"-----BEGIN"):
+        return True
+    text = _text_or_none(stripped)
+    if text is None:
+        return False
+    if text.startswith("ed25519:"):
+        return True
+    if _HEX.fullmatch(text) and len(text) in (64, 128):
+        return True
+    if _B64.fullmatch(text) and len(data) not in (32, 64):
+        return True
+    return False
 
 
 def _text_or_none(data):
