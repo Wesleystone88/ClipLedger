@@ -155,8 +155,14 @@ def _connector_name(value):
     return text or "connector"
 
 
-def stringify_output(value, limit=4000):
-    """Turn a tool result into a redaction marker. Mechanics never store this."""
+def stringify_output(value, limit=None):
+    """Turn a tool result into a redaction marker. Mechanics never store this.
+
+    Private redaction material must keep the full local text. A truncated
+    marker cannot prove that a quoted secret was removed. ``limit`` is
+    accepted only for non-redaction display paths; recording private output
+    leaves it unset.
+    """
     if value is None:
         return None
     if isinstance(value, str):
@@ -168,4 +174,6 @@ def stringify_output(value, limit=4000):
     text = text.strip()
     if not text:
         return None
-    return text[:limit]
+    if isinstance(limit, int) and limit >= 0 and len(text) > limit:
+        return text[:limit]
+    return text
